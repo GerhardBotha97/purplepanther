@@ -1,0 +1,104 @@
+# Implementation status
+
+The full v1 is being built in dependency order. This page records the current
+working slice and the remaining gaps; it is not a production-readiness claim.
+
+## Working now
+
+- Docker Compose stack: Caddy, Go API, Go worker, PostgreSQL, migrations.
+- PostgreSQL schema for tenancy, repositories, webhook deliveries, jobs, scan
+  runs, findings and occurrences, AI runs, SBOMs, dependency inventory,
+  advisories, licenses, audit events, and outbox.
+- Durable job queue with leases, `SKIP LOCKED` claiming, retries, dead-lettering,
+  and expired-lease reaping.
+- React console with Overview, Repositories, Findings, AI SAST, SCA, Secrets,
+  Supply Chain, Operations, and Settings views.
+- GitHub App client: App JWT, installation token, PR diff, tarball download,
+  check run create/update, idempotent check lookup.
+- Signed GitHub webhook intake with delivery deduplication and retryable failed
+  deliveries.
+- Pull request scan job: fetch head tarball, extract with bounds, scan the diff
+  with Betterleaks, optionally run AI SAST, persist findings, and publish
+  advisory checks.
+- Betterleaks v2 adapter: detection-only, redaction, HMAC-capable fingerprints,
+  no provider requests.
+- AI SAST harness: OpenAI-compatible and mock providers, bounded context,
+  secret redaction, structured findings, anchor validation, deduplication, and
+  an evaluation corpus with recall/precision metrics.
+- Local inventory for npm lockfiles, pinned requirements, go.mod, and Cargo.lock.
+- Fixture advisory matcher, SPDX license policy, CycloneDX 1.6 and SPDX 2.3
+  SBOM generation, SBOM storage and download.
+- Demo scan path: `POST /api/v1/dev/demo-scan` populates findings, inventory,
+  SBOMs, licenses, and a clearly marked mock AI finding for a local walkthrough.
+- Advisory/enforcement switch for deterministic PR checks
+  (`PURPLEPANTHER_ENFORCE`).
+- Full-scan finding reconciliation marks unobserved deterministic findings
+  remediated while preserving manual risk decisions.
+- API bearer-token authentication with admin, maintainer, and viewer roles,
+  optional repository scopes, bootstrap tokens, and token revocation.
+- Repository-scoped filtering on overview counts, repositories, findings, scan
+  runs, dependencies, SBOMs, licenses, and SBOM downloads.
+- Role-aware console with a finding evidence drawer, triage decisions and
+  status transitions, admin token creation/revocation, audit log, filters,
+  SBOM downloads, and session handling.
+- Local username/password accounts with bcrypt hashes, 12-hour hashed browser
+  sessions, a bootstrap administrator, and admin user management for adding,
+  removing, role-changing, and password-resetting users.
+- Self-service password change and session listing/revocation.
+- AI SAST read-only tool loop, independent verification pass, token usage, and
+  cost records.
+- Repository detail and policy editor, per-repository enforcement, and bulk
+  finding triage.
+- Operator severity adjustment with a required reason, preserved detector
+  severity, rescan persistence, and audit records.
+- Organization and repository review guidance with security, quality, and custom
+  focus modes, layered instructions, false-positive guidance, and deterministic
+  ignored-path exclusions.
+- Admin-configurable model provider with presets for OpenAI, Anthropic,
+  OpenRouter, Ollama, OpenCode Zen, Google Gemini, DeepSeek, Groq, Mistral, xAI,
+  Together, LM Studio, vLLM, and custom endpoints. Provider model catalogs are
+  loaded on demand; API keys are AES-GCM encrypted with environment fallback.
+- Native Anthropic Messages adapter with tool support, alongside the
+  OpenAI-compatible adapter.
+- OpenAPI contract, offset pagination, idempotency keys, and per-principal rate
+  limits.
+- Email, Slack, and generic webhook notifications.
+- Retention jobs and CSV audit export.
+- Accessibility pass, reduced-motion support, skip link, keyboard drawer close,
+  and browser support documentation.
+
+## Next
+
+1. Repository onboarding and installation synchronization.
+2. Baseline comparison, new/resolved attribution, and stale-run fencing.
+3. Ephemeral scanner containers instead of the worker-local Betterleaks process.
+4. Replace the fixture advisory matcher with an atomic OSV generation; add
+   Syft-compatible SBOM ingestion and broader ecosystem coverage.
+5. OIDC sign-in/session cookies, OIDC group mapping, repository membership
+   synchronization, and login rate-limit hardening.
+6. Live-model evaluation run against the versioned corpus, code graph, and
+   prompt-injection regression expansion.
+7. Production hardening: secrets management, backup/restore, load tests,
+   security review, release signing, and incident runbooks.
+
+## Known limitations
+
+- AI SAST is advisory and has no live-model release evaluation yet.
+- The worker currently runs Betterleaks as a local process; the scanner sandbox
+  container is the next isolation step.
+- AI SAST has a read-only tool loop and independent verification pass, but no
+  live-model evaluation has been run against the release corpus yet.
+- Model API keys are encrypted at rest, but key rotation and re-encryption
+  tooling are not implemented; back up `PURPLEPANTHER_ENCRYPTION_KEY` or
+  `master.key` before rotating.
+- Fork PRs rely on the base repository exposing the head commit; unreachable
+  fork commits fail the scan.
+- Local username/password login and API-token RBAC are implemented. OIDC,
+  cookie-based session CSRF protection, login rate limiting, and per-repository
+  browser-user grants are not.
+- SCA uses a small fixture advisory snapshot, not a full OSV generation. Package
+  ecosystems are limited to the implemented parsers; Syft is not wired yet.
+- License metadata is mostly declared or fixture-provided; license detection and
+  SPDX expression edge cases need broader coverage.
+- Advisory synchronization and withdrawal replay are not implemented yet.
+- The application license has not been selected.

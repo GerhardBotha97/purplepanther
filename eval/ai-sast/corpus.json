@@ -1,0 +1,16 @@
+{
+  "cases": [
+    {
+      "id": "go-sql-injection",
+      "repo": "cases/go-sql-injection/repo",
+      "diff": "cases/go-sql-injection/diff.patch",
+      "expected": [
+        {
+          "path": "main.go",
+          "cwe": "CWE-89",
+          "start_line": 11
+        }
+      ]
+    }
+  ]
+}

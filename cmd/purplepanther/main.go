@@ -1,0 +1,259 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/purplepanther/purplepanther/internal/aisast"
+	"github.com/purplepanther/purplepanther/internal/api"
+	"github.com/purplepanther/purplepanther/internal/auth"
+	"github.com/purplepanther/purplepanther/internal/config"
+	"github.com/purplepanther/purplepanther/internal/github"
+	"github.com/purplepanther/purplepanther/internal/notify"
+	"github.com/purplepanther/purplepanther/internal/scanner/betterleaks"
+	"github.com/purplepanther/purplepanther/internal/secret"
+	"github.com/purplepanther/purplepanther/internal/store"
+	"github.com/purplepanther/purplepanther/internal/version"
+	"github.com/purplepanther/purplepanther/internal/worker"
+)
+
+func main() {
+	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	if err := run(log); err != nil {
+		log.Error("purplepanther failed", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run(log *slog.Logger) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+
+	args := os.Args[1:]
+	if len(args) == 0 {
+		args = []string{"serve"}
+	}
+
+	switch args[0] {
+	case "serve":
+		return serve(cfg, log)
+	case "worker":
+		return runWorker(cfg, log)
+	case "migrate":
+		return runMigrate(cfg)
+	case "eval-ai-sast":
+		return runEvalAI(args[1:], cfg)
+	case "version":
+		fmt.Println(version.String())
+		return nil
+	case "help", "-h", "--help":
+		usage()
+		return nil
+	default:
+		return fmt.Errorf("unknown command %q (try purplepanther help)", args[0])
+	}
+}
+
+func serve(cfg config.Config, log *slog.Logger) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	st, err := openStore(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	if cfg.AutoMigrate {
+		if err := st.Migrate(ctx); err != nil {
+			return err
+		}
+	}
+	gh, err := githubClient(cfg)
+	if err != nil {
+		return err
+	}
+	devRole, ok := auth.ParseRole(cfg.DevRole)
+	if !ok {
+		devRole = auth.RoleAdmin
+	}
+	authManager := auth.NewManager(st, cfg.DevAuth, devRole)
+	box, err := loadSecretBox(cfg)
+	if err != nil {
+		log.Warn("secret encryption unavailable; model API keys cannot be stored", "error", err)
+		box = nil
+	}
+	if cfg.BootstrapToken != "" || cfg.BootstrapAdminPass != "" {
+		orgID, err := st.DefaultOrganizationID(ctx)
+		if err != nil {
+			return err
+		}
+		if cfg.BootstrapToken != "" {
+			if err := st.EnsureBootstrapToken(ctx, orgID, "bootstrap", auth.HashToken(cfg.BootstrapToken)); err != nil {
+				return err
+			}
+		}
+		if cfg.BootstrapAdminPass != "" {
+			if err := auth.ValidatePassword(cfg.BootstrapAdminPass); err != nil {
+				return fmt.Errorf("PURPLEPANTHER_BOOTSTRAP_ADMIN_PASSWORD: %w", err)
+			}
+			hash, err := auth.HashPassword(cfg.BootstrapAdminPass)
+			if err != nil {
+				return err
+			}
+			if err := st.EnsureBootstrapAdmin(ctx, orgID, cfg.BootstrapAdminUser, cfg.BootstrapAdminName, hash); err != nil {
+				return err
+			}
+		}
+	}
+
+	srv := &http.Server{
+		Addr:              cfg.Addr,
+		Handler:           api.New(cfg, st, log, gh, authManager, box).Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		log.Info("server listening", "addr", cfg.Addr)
+		errCh <- srv.ListenAndServe()
+	}()
+
+	select {
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			return fmt.Errorf("shutdown server: %w", err)
+		}
+		return nil
+	case err := <-errCh:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	}
+}
+
+func runWorker(cfg config.Config, log *slog.Logger) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	st, err := openStore(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	gh, err := githubClient(cfg)
+	if err != nil {
+		return err
+	}
+	box, err := loadSecretBox(cfg)
+	if err != nil {
+		log.Warn("secret encryption unavailable; model API keys cannot be decrypted", "error", err)
+		box = nil
+	}
+	opts := worker.Options{
+		SecretBox:    box,
+		GitHub:       gh,
+		Secrets:      betterleaks.New(cfg.BetterleaksBinary),
+		WorkspaceDir: cfg.WorkspaceDir,
+		CheckName:    cfg.GitHubCheckName,
+		AICheckName:  cfg.GitHubAICheckName,
+		PublicURL:    cfg.PublicURL,
+		Notifier: notify.New(notify.Config{
+			WebhookURL: cfg.NotifyWebhookURL,
+			SlackURL:   cfg.NotifySlackURL,
+			SMTPHost:   cfg.SMTPHost,
+			SMTPPort:   cfg.SMTPPort,
+			SMTPUser:   cfg.SMTPUsername,
+			SMTPPass:   cfg.SMTPPassword,
+			SMTPFrom:   cfg.SMTPFrom,
+			SMTPTo:     cfg.SMTPTo,
+		}),
+	}
+	if cfg.AIEnabled() {
+		provider, err := aisast.NewProvider(cfg.AIProvider, cfg.AIBaseURL, cfg.AIAPIKey, cfg.AIModel, cfg.AITimeout)
+		if err != nil {
+			return err
+		}
+		analyzer := aisast.NewAnalyzer(provider, aisast.ProviderConfig{Name: aisast.NormalizeProvider(cfg.AIProvider), Model: cfg.AIModel})
+		analyzer.Tools = true
+		analyzer.Verify = true
+		opts.AI = analyzer
+	}
+	return worker.Run(ctx, cfg, st, log, opts)
+}
+
+func loadSecretBox(cfg config.Config) (*secret.Box, error) {
+	if cfg.EncryptionKey != "" {
+		return secret.NewFromBase64(cfg.EncryptionKey)
+	}
+	return secret.LoadOrCreate(cfg.EncryptionKeyFile)
+}
+
+func githubClient(cfg config.Config) (*github.Client, error) {
+	if !cfg.GitHubEnabled() {
+		return nil, nil
+	}
+	return github.New(cfg.GitHubAppID, cfg.GitHubPrivateKey, cfg.GitHubAPIURL)
+}
+
+func runMigrate(cfg config.Config) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	st, err := store.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	return st.Migrate(ctx)
+}
+
+func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return store.Open(ctx, cfg.DatabaseURL)
+}
+
+func usage() {
+	fmt.Fprint(os.Stderr, `PurplePanther
+
+Usage:
+  purplepanther serve            Run the API and console
+  purplepanther worker           Run the PostgreSQL job worker
+  purplepanther migrate          Apply embedded migrations
+  purplepanther eval-ai-sast     Run the AI SAST evaluation corpus
+  purplepanther version          Print the version
+
+Environment:
+  PURPLEPANTHER_DATABASE_URL     PostgreSQL connection string
+  PURPLEPANTHER_ADDR             HTTP listen address (default :8080)
+  PURPLEPANTHER_WEB_DIR          Console build directory (default web/dist)
+  PURPLEPANTHER_AUTO_MIGRATE     Apply migrations at server startup
+  PURPLEPANTHER_AI_BASE_URL      OpenAI-compatible base URL (for example http://model:8000/v1)
+  PURPLEPANTHER_AI_API_KEY       Optional model API key
+  PURPLEPANTHER_AI_MODEL         Model identifier
+
+  PURPLEPANTHER_GITHUB_APP_ID             GitHub App ID
+  PURPLEPANTHER_GITHUB_PRIVATE_KEY        GitHub App PEM private key
+  PURPLEPANTHER_GITHUB_PRIVATE_KEY_FILE   Path to the GitHub App PEM private key
+  PURPLEPANTHER_GITHUB_WEBHOOK_SECRET     GitHub webhook HMAC secret
+  PURPLEPANTHER_GITHUB_API_URL            GitHub API base URL
+  PURPLEPANTHER_WORKSPACE_DIR             Worker checkout directory
+  PURPLEPANTHER_BETTERLEAKS_BINARY        Betterleaks binary path
+`)
+}

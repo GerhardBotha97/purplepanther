@@ -1,0 +1,3223 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { FormEvent, ReactNode } from "react";
+import type { LucideIcon } from "lucide-react";
+import {
+  Activity,
+  AlertTriangle,
+  Bot,
+  BookOpenText,
+  Boxes,
+  CheckCircle2,
+  ChevronRight,
+  Copy,
+  Database,
+  Eye,
+  EyeOff,
+  FileJson,
+  FolderGit2,
+  KeyRound,
+  LayoutDashboard,
+  Lock,
+  LogOut,
+  PackageSearch,
+  Play,
+  RefreshCw,
+  Scale,
+  Search,
+  Settings,
+  ShieldAlert,
+  ShieldCheck,
+  ScrollText,
+  Trash2,
+  UserRound,
+  Users,
+  X,
+} from "lucide-react";
+
+type Role = "admin" | "maintainer" | "viewer";
+
+type Principal = {
+  id: string;
+  username?: string;
+  name: string;
+  email?: string;
+  role: Role;
+  repositories?: string[];
+  auth_type: string;
+};
+
+type Overview = {
+  repositories: number;
+  findings: number;
+  open_jobs: number;
+};
+
+type Repository = {
+  id: string;
+  owner: string;
+  name: string;
+  full_name: string;
+  default_branch: string;
+  private: boolean;
+  archived: boolean;
+  created_at: string;
+};
+
+type RepositorySettings = {
+  repository_id: string;
+  enforcement: boolean;
+  severity_threshold: string;
+  denied_licenses: string[];
+  updated_at?: string;
+};
+
+type RepositoryDetail = Repository & {
+  findings: number;
+  scans: number;
+  sboms: number;
+};
+
+type Finding = {
+  id: string;
+  repository_id: string;
+  engine: string;
+  fingerprint: string;
+  title: string;
+  severity: string;
+  detected_severity?: string;
+  severity_adjusted?: boolean;
+  status: string;
+  cwe?: string;
+  confidence?: number;
+  path?: string;
+  start_line?: number;
+  end_line?: number;
+  first_seen_at: string;
+  last_seen_at: string;
+};
+
+type FindingDetail = Finding & {
+  repository_name: string;
+  description?: string;
+  severity_override_reason?: string;
+  evidence?: Record<string, unknown>;
+};
+
+type AIRun = {
+  id: string;
+  scan_run_id: string;
+  provider: string;
+  model: string;
+  skill: string;
+  prompt_version: string;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+  status: string;
+  error?: string;
+  started_at: string;
+  finished_at?: string;
+};
+
+type ScanRun = {
+  id: string;
+  repository_id: string;
+  kind: string;
+  status: string;
+  outcome?: string;
+  head_revision?: string;
+  created_at: string;
+  started_at?: string;
+  finished_at?: string;
+};
+
+type Job = {
+  id: string;
+  kind: string;
+  status: string;
+  attempts: number;
+  max_attempts: number;
+  created_at: string;
+  finished_at?: string;
+};
+
+type Dependency = {
+  id: string;
+  ecosystem: string;
+  name: string;
+  version: string;
+  purl?: string;
+  scope: string;
+  source_file?: string;
+  direct: boolean;
+};
+
+type SBOM = {
+  id: string;
+  repository_id: string;
+  format: string;
+  spec_version: string;
+  digest: string;
+  size_bytes: number;
+  created_at: string;
+};
+
+type LicenseFinding = {
+  id: string;
+  package: string;
+  version: string;
+  license?: string;
+  status: string;
+  provenance: string;
+};
+
+type APIToken = {
+  id: string;
+  name: string;
+  role: Role;
+  repositories?: string[] | null;
+  organization_id: string;
+  created_at: string;
+  last_used_at?: string;
+  expires_at?: string;
+  revoked_at?: string;
+};
+
+type CreatedToken = APIToken & { token: string };
+
+type AuditEvent = {
+  id: string;
+  actor: string;
+  action: string;
+  target?: string;
+  metadata?: Record<string, unknown>;
+  created_at: string;
+};
+
+type UserSummary = {
+  id: string;
+  username: string;
+  display_name: string;
+  email?: string;
+  role: Role;
+  disabled: boolean;
+  created_at: string;
+  last_login_at?: string;
+};
+
+type UserSession = {
+  id: string;
+  created_at: string;
+  last_used_at?: string;
+  expires_at: string;
+  revoked_at?: string;
+  current: boolean;
+};
+
+type AppSettings = {
+  auth_mode: string;
+  role: Role;
+  oidc_configured: boolean;
+  enforcement: boolean;
+  ai_configured: boolean;
+  ai_source?: "none" | "environment" | "organization";
+  ai_model?: string;
+  ai_provider?: string;
+  notifications_configured: boolean;
+  check_name: string;
+  ai_check_name: string;
+};
+
+type ModelSettings = {
+  provider: string;
+  enabled: boolean;
+  base_url: string;
+  model: string;
+  api_key_set: boolean;
+  api_key_last4?: string;
+  updated_by?: string;
+  updated_at?: string;
+};
+
+type ReviewGuidance = {
+  id?: string;
+  repository_id?: string;
+  review_focus: string;
+  review_instructions: string;
+  ignore_instructions: string;
+  ignored_paths: string[];
+  updated_by?: string;
+  updated_at?: string;
+};
+
+type ReviewGuidanceResponse = {
+  organization: ReviewGuidance;
+  repository: ReviewGuidance;
+  effective: ReviewGuidance;
+};
+
+type ProviderPreset = {
+  id: string;
+  label: string;
+  short: string;
+  color: string;
+  baseUrl: string;
+  protocol: "openai" | "anthropic";
+  kind: "cloud" | "gateway" | "local" | "custom";
+  keyRequired: boolean;
+  hint: string;
+  models: string[];
+};
+
+const PROVIDER_PRESETS: ProviderPreset[] = [
+  {
+    id: "openai",
+    label: "OpenAI",
+    short: "OA",
+    color: "#10a37f",
+    baseUrl: "https://api.openai.com/v1",
+    protocol: "openai",
+    kind: "cloud",
+    keyRequired: true,
+    hint: "Uses the OpenAI Chat Completions API. Load models after entering your key.",
+    models: ["gpt-5.4", "gpt-5.4-mini", "gpt-5.2", "gpt-4.1", "gpt-4.1-mini"],
+  },
+  {
+    id: "anthropic",
+    label: "Anthropic",
+    short: "AN",
+    color: "#d97757",
+    baseUrl: "https://api.anthropic.com/v1",
+    protocol: "anthropic",
+    kind: "cloud",
+    keyRequired: true,
+    hint: "Uses the native Anthropic Messages API with x-api-key. Tool use and verification are supported.",
+    models: ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"],
+  },
+  {
+    id: "openrouter",
+    label: "OpenRouter",
+    short: "OR",
+    color: "#6366f1",
+    baseUrl: "https://openrouter.ai/api/v1",
+    protocol: "openai",
+    kind: "gateway",
+    keyRequired: true,
+    hint: "One key for many upstream models. OpenRouter model IDs look like anthropic/claude-sonnet-4.5.",
+    models: ["anthropic/claude-sonnet-4.5", "openai/gpt-5.4", "google/gemini-2.5-pro", "deepseek/deepseek-chat"],
+  },
+  {
+    id: "ollama",
+    label: "Ollama",
+    short: "OL",
+    color: "#e5e7eb",
+    baseUrl: "http://host.docker.internal:11434/v1",
+    protocol: "openai",
+    kind: "local",
+    keyRequired: false,
+    hint: "Local runtime. From the worker container use host.docker.internal, not localhost. Make Ollama listen on 0.0.0.0.",
+    models: ["qwen2.5-coder:7b", "llama3.2", "deepseek-r1:8b", "codellama:13b"],
+  },
+  {
+    id: "opencode",
+    label: "OpenCode Zen",
+    short: "OC",
+    color: "#f59e0b",
+    baseUrl: "https://opencode.ai/zen/v1",
+    protocol: "openai",
+    kind: "gateway",
+    keyRequired: true,
+    hint: "OpenCode Zen through its OpenAI Chat Completions surface. Prefer chat-completions models; Responses- or Messages-only models need a different gateway.",
+    models: ["deepseek-v4-flash", "glm-5", "kimi-k2.5", "minimax-m2.5", "qwen3-coder"],
+  },
+  {
+    id: "google",
+    label: "Google Gemini",
+    short: "GG",
+    color: "#4285f4",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    protocol: "openai",
+    kind: "cloud",
+    keyRequired: true,
+    hint: "Uses Gemini's OpenAI-compatible endpoint.",
+    models: ["gemini-2.5-pro", "gemini-2.5-flash"],
+  },
+  {
+    id: "deepseek",
+    label: "DeepSeek",
+    short: "DS",
+    color: "#4d6bfe",
+    baseUrl: "https://api.deepseek.com/v1",
+    protocol: "openai",
+    kind: "cloud",
+    keyRequired: true,
+    hint: "Direct DeepSeek API.",
+    models: ["deepseek-chat", "deepseek-reasoner"],
+  },
+  {
+    id: "groq",
+    label: "Groq",
+    short: "GQ",
+    color: "#f55036",
+    baseUrl: "https://api.groq.com/openai/v1",
+    protocol: "openai",
+    kind: "cloud",
+    keyRequired: true,
+    hint: "Low-latency hosted inference with an OpenAI-compatible API.",
+    models: ["llama-3.3-70b-versatile", "qwen/qwen3-32b"],
+  },
+  {
+    id: "mistral",
+    label: "Mistral",
+    short: "MI",
+    color: "#ff7000",
+    baseUrl: "https://api.mistral.ai/v1",
+    protocol: "openai",
+    kind: "cloud",
+    keyRequired: true,
+    hint: "Mistral's OpenAI-compatible chat API.",
+    models: ["mistral-large-latest", "codestral-latest", "mistral-small-latest"],
+  },
+  {
+    id: "xai",
+    label: "xAI",
+    short: "XA",
+    color: "#ffffff",
+    baseUrl: "https://api.x.ai/v1",
+    protocol: "openai",
+    kind: "cloud",
+    keyRequired: true,
+    hint: "xAI Grok models through the OpenAI-compatible API.",
+    models: ["grok-4", "grok-3", "grok-3-mini"],
+  },
+  {
+    id: "together",
+    label: "Together",
+    short: "TO",
+    color: "#0f6fff",
+    baseUrl: "https://api.together.xyz/v1",
+    protocol: "openai",
+    kind: "cloud",
+    keyRequired: true,
+    hint: "Together AI's hosted open-model catalog.",
+    models: [],
+  },
+  {
+    id: "lmstudio",
+    label: "LM Studio",
+    short: "LM",
+    color: "#8b5cf6",
+    baseUrl: "http://host.docker.internal:1234/v1",
+    protocol: "openai",
+    kind: "local",
+    keyRequired: false,
+    hint: "Local OpenAI-compatible server. Use host.docker.internal from the worker container.",
+    models: [],
+  },
+  {
+    id: "vllm",
+    label: "vLLM",
+    short: "VL",
+    color: "#10b981",
+    baseUrl: "http://host.docker.internal:8000/v1",
+    protocol: "openai",
+    kind: "local",
+    keyRequired: false,
+    hint: "Self-hosted vLLM OpenAI-compatible server. Use host.docker.internal from the worker container.",
+    models: [],
+  },
+  {
+    id: "custom",
+    label: "Custom",
+    short: "CU",
+    color: "#94a3b8",
+    baseUrl: "",
+    protocol: "openai",
+    kind: "custom",
+    keyRequired: false,
+    hint: "Any OpenAI-compatible endpoint, including a corporate gateway or proxy.",
+    models: [],
+  },
+];
+
+type Page =
+  | "overview"
+  | "account"
+  | "repositories"
+  | "repository"
+  | "findings"
+  | "sast"
+  | "guidance"
+  | "sca"
+  | "secrets"
+  | "dependencies"
+  | "sboms"
+  | "licenses"
+  | "scans"
+  | "audit"
+  | "users"
+  | "tokens"
+  | "settings";
+
+type NavItem = { id: Page; label: string; icon: LucideIcon; admin?: boolean };
+type NavGroup = { label: string; items: NavItem[] };
+
+const TOKEN_KEY = "purplepanther_token";
+
+const navGroups: NavGroup[] = [
+  {
+    label: "Workspace",
+    items: [
+      { id: "overview", label: "Overview", icon: LayoutDashboard },
+      { id: "repositories", label: "Repositories", icon: FolderGit2 },
+      { id: "account", label: "Account", icon: UserRound },
+    ],
+  },
+  {
+    label: "Application Security",
+    items: [
+      { id: "findings", label: "All findings", icon: ShieldAlert },
+      { id: "sast", label: "AI SAST", icon: Bot },
+      { id: "guidance", label: "Review guidance", icon: BookOpenText },
+      { id: "sca", label: "SCA", icon: PackageSearch },
+      { id: "secrets", label: "Secrets", icon: Lock },
+    ],
+  },
+  {
+    label: "Supply Chain",
+    items: [
+      { id: "dependencies", label: "Dependencies", icon: Boxes },
+      { id: "sboms", label: "SBOMs", icon: FileJson },
+      { id: "licenses", label: "Licenses", icon: Scale },
+    ],
+  },
+  {
+    label: "Operations",
+    items: [
+      { id: "scans", label: "Scans & jobs", icon: Activity },
+      { id: "audit", label: "Audit log", icon: ScrollText, admin: true },
+    ],
+  },
+  {
+    label: "Administration",
+    items: [
+      { id: "users", label: "Users", icon: Users, admin: true },
+      { id: "tokens", label: "API tokens", icon: KeyRound, admin: true },
+      { id: "settings", label: "Settings", icon: Settings },
+    ],
+  },
+];
+
+const pageMeta: Record<Page, { title: string; subtitle: string }> = {
+  overview: { title: "Overview", subtitle: "Security posture, recent findings, and scan activity." },
+  account: { title: "Account", subtitle: "Password, active sessions, and personal security." },
+  repositories: { title: "Repositories", subtitle: "Repository-scoped configuration and access." },
+  repository: { title: "Repository", subtitle: "Policy, findings, and scan history for one repository." },
+  findings: { title: "All findings", subtitle: "One triage queue across deterministic and AI analyzers." },
+  sast: { title: "AI SAST", subtitle: "Advisory, evidence-backed security analysis." },
+  guidance: { title: "Review guidance", subtitle: "Prompts, review focus, and false-positive exclusions for organization and repository scopes." },
+  sca: { title: "Software composition analysis", subtitle: "Known vulnerable dependencies and fixed-version evidence." },
+  secrets: { title: "Secrets", subtitle: "Detection-only findings with redacted evidence." },
+  dependencies: { title: "Dependencies", subtitle: "Revision-scoped package inventory across ecosystems." },
+  sboms: { title: "SBOM artifacts", subtitle: "CycloneDX and SPDX documents ready for download." },
+  licenses: { title: "License policy", subtitle: "Allowed, denied, and missing license evidence." },
+  scans: { title: "Scans & jobs", subtitle: "Queue health, scan history, and worker execution." },
+  audit: { title: "Audit log", subtitle: "Immutable policy, access, and triage decisions." },
+  users: { title: "Users", subtitle: "Add people, assign roles, reset passwords, and remove access." },
+  tokens: { title: "API tokens", subtitle: "Create scoped machine credentials and revoke access." },
+  settings: { title: "Settings", subtitle: "Authentication, enforcement, and AI model configuration." },
+};
+
+class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = sessionStorage.getItem(TOKEN_KEY);
+  const headers = new Headers(init?.headers);
+  headers.set("Accept", "application/json");
+  if (init?.body) headers.set("Content-Type", "application/json");
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  const response = await fetch(path, { ...init, headers });
+  if (response.status === 401) {
+    throw new ApiError(401, "Authentication required");
+  }
+  if (!response.ok) {
+    let message = `${path} returned ${response.status}`;
+    try {
+      const body = (await response.json()) as { error?: string };
+      if (body.error) message = body.error;
+    } catch {
+      // Keep the status-based message.
+    }
+    throw new ApiError(response.status, message);
+  }
+  if (response.status === 204) {
+    return undefined as T;
+  }
+  return (await response.json()) as T;
+}
+
+function roleRank(role?: Role): number {
+  if (role === "admin") return 3;
+  if (role === "maintainer") return 2;
+  if (role === "viewer") return 1;
+  return 0;
+}
+
+function App() {
+  const [principal, setPrincipal] = useState<Principal | null>(null);
+  const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [overview, setOverview] = useState<Overview | null>(null);
+  const [repositories, setRepositories] = useState<Repository[]>([]);
+  const [findings, setFindings] = useState<Finding[]>([]);
+  const [scanRuns, setScanRuns] = useState<ScanRun[]>([]);
+  const [jobs, setJobs] = useState<Job[]>([]);
+  const [aiRuns, setAIRuns] = useState<AIRun[]>([]);
+  const [dependencies, setDependencies] = useState<Dependency[]>([]);
+  const [sboms, setSBOMs] = useState<SBOM[]>([]);
+  const [licenses, setLicenses] = useState<LicenseFinding[]>([]);
+  const [tokens, setTokens] = useState<APIToken[]>([]);
+  const [users, setUsers] = useState<UserSummary[]>([]);
+  const [sessions, setSessions] = useState<UserSession[]>([]);
+  const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
+  const [page, setPage] = useState<Page>("overview");
+  const [selectedRepository, setSelectedRepository] = useState<Repository | null>(null);
+  const [selectedFinding, setSelectedFinding] = useState<string | null>(null);
+  const [authRequired, setAuthRequired] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [toast, setToast] = useState("");
+  const [demoRunning, setDemoRunning] = useState(false);
+
+  const canMaintain = roleRank(principal?.role) >= 2;
+  const canAdmin = roleRank(principal?.role) >= 3;
+
+  const notify = useCallback((message: string) => {
+    setToast(message);
+    window.setTimeout(() => setToast(""), 3200);
+  }, []);
+
+  const loadData = useCallback(async (me: Principal) => {
+    const canMaintainNow = roleRank(me.role) >= 2;
+    const canAdminNow = roleRank(me.role) >= 3;
+    const [overviewData, repositoryData, findingData, scanData, dependencyData, sbomData, licenseData, settingsData, sessionData] =
+      await Promise.all([
+        api<Overview>("/api/v1/overview"),
+        api<{ repositories: Repository[] }>("/api/v1/repositories"),
+        api<{ findings: Finding[] }>("/api/v1/findings"),
+        api<{ scan_runs: ScanRun[] }>("/api/v1/scan-runs"),
+        api<{ dependencies: Dependency[] }>("/api/v1/dependencies"),
+        api<{ sboms: SBOM[] }>("/api/v1/sboms"),
+        api<{ licenses: LicenseFinding[] }>("/api/v1/licenses"),
+        api<AppSettings>("/api/v1/settings"),
+        api<{ sessions: UserSession[] }>("/api/v1/auth/sessions"),
+      ]);
+    setOverview(overviewData);
+    setRepositories(repositoryData.repositories ?? []);
+    setFindings(findingData.findings ?? []);
+    setScanRuns(scanData.scan_runs ?? []);
+    setDependencies(dependencyData.dependencies ?? []);
+    setSBOMs(sbomData.sboms ?? []);
+    setLicenses(licenseData.licenses ?? []);
+    setSettings(settingsData);
+    setSessions(sessionData.sessions ?? []);
+
+    if (canMaintainNow) {
+      const [jobsData, aiData] = await Promise.all([
+        api<{ jobs: Job[] }>("/api/v1/jobs"),
+        api<{ ai_runs: AIRun[] }>("/api/v1/ai-runs"),
+      ]);
+      setJobs(jobsData.jobs ?? []);
+      setAIRuns(aiData.ai_runs ?? []);
+    } else {
+      setJobs([]);
+      setAIRuns([]);
+    }
+    if (canAdminNow) {
+      const [tokenData, userData, auditData] = await Promise.all([
+        api<{ tokens: APIToken[] }>("/api/v1/tokens"),
+        api<{ users: UserSummary[] }>("/api/v1/users"),
+        api<{ events: AuditEvent[] }>("/api/v1/audit-events"),
+      ]);
+      setTokens(tokenData.tokens ?? []);
+      setUsers(userData.users ?? []);
+      setAuditEvents(auditData.events ?? []);
+    } else {
+      setTokens([]);
+      setUsers([]);
+      setAuditEvents([]);
+    }
+  }, []);
+
+  const bootstrap = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const me = await api<Principal>("/api/v1/auth/me");
+      setPrincipal(me);
+      await loadData(me);
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 401) {
+        setAuthRequired(true);
+      } else {
+        setError(cause instanceof Error ? cause.message : "Unable to load PurplePanther");
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [loadData]);
+
+  useEffect(() => {
+    void bootstrap();
+  }, [bootstrap]);
+
+  const refresh = useCallback(async () => {
+    if (!principal) {
+      void bootstrap();
+      return;
+    }
+    setLoading(true);
+    setError("");
+    try {
+      await loadData(principal);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to refresh");
+    } finally {
+      setLoading(false);
+    }
+  }, [bootstrap, loadData, principal]);
+
+  const runDemo = useCallback(async () => {
+    if (!canMaintain) return;
+    setDemoRunning(true);
+    setError("");
+    try {
+      await api<{ job_id: string }>("/api/v1/dev/demo-scan", { method: "POST" });
+      notify("Demo scan enqueued");
+      window.setTimeout(() => void refresh(), 1800);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to start demo scan");
+    } finally {
+      setDemoRunning(false);
+    }
+  }, [canMaintain, notify, refresh]);
+
+  const signOut = async () => {
+    try {
+      await api("/api/v1/auth/logout", { method: "POST" });
+    } catch {
+      // Local session cleanup still proceeds.
+    }
+    sessionStorage.removeItem(TOKEN_KEY);
+    window.location.reload();
+  };
+
+  if (authRequired) {
+    return (
+      <AuthScreen
+        onAuthenticated={(token) => {
+          sessionStorage.setItem(TOKEN_KEY, token);
+          setAuthRequired(false);
+          void bootstrap();
+        }}
+      />
+    );
+  }
+
+  if (loading && !principal) {
+    return <BootScreen />;
+  }
+
+  if (error && !principal) {
+    return (
+      <div className="center-screen">
+        <div className="auth-card">
+          <div className="brand">
+            <span className="brand-mark">P</span>
+            <div>
+              <strong>PurplePanther</strong>
+              <small>Unable to start</small>
+            </div>
+          </div>
+          <p>{error}</p>
+          <button className="button" onClick={() => void bootstrap()}>Retry</button>
+        </div>
+      </div>
+    );
+  }
+
+  const availableGroups = navGroups
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => !item.admin || canAdmin),
+    }))
+    .filter((group) => group.items.length > 0);
+
+  const activeMeta = pageMeta[page];
+
+  return (
+    <div className="app-shell">
+      <a className="skip-link" href="#main-content">Skip to content</a>
+      {loading ? <div className="loading-bar" role="progressbar" aria-label="Loading" /> : null}
+      <aside className="sidebar">
+        <div className="brand">
+          <span className="brand-mark">P</span>
+          <div>
+            <strong>PurplePanther</strong>
+            <small>Application security</small>
+          </div>
+        </div>
+
+        <nav className="nav-groups" aria-label="Primary">
+          {availableGroups.map((group) => (
+            <div className="nav-group" key={group.label}>
+              <span className="nav-label">{group.label}</span>
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    className={item.id === page ? "nav-item active" : "nav-item"}
+                    aria-current={item.id === page ? "page" : undefined}
+                    onClick={() => setPage(item.id)}
+                  >
+                    <Icon size={16} strokeWidth={1.8} />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </nav>
+
+        <div className="sidebar-footer">
+          <div className="identity">
+            <span className="avatar">{(principal?.name || "?").slice(0, 1).toUpperCase()}</span>
+            <div>
+              <strong>{principal?.name}</strong>
+              <small>
+                {principal?.auth_type === "development"
+                  ? "Development session"
+                  : principal?.auth_type === "user_session"
+                    ? "User session"
+                    : "API token session"}
+              </small>
+            </div>
+          </div>
+          <div className="role-row">
+            <RoleBadge role={principal?.role ?? "viewer"} />
+            <button className="icon-button" title="Sign out" onClick={() => void signOut()}>
+              <LogOut size={15} />
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <main className="main" id="main-content">
+        <header className="topbar">
+          <div>
+            <p className="eyebrow">PurplePanther</p>
+            <h1>{activeMeta.title}</h1>
+            <p className="subtitle">{activeMeta.subtitle}</p>
+          </div>
+          <div className="topbar-actions">
+            {canMaintain ? (
+              <button className="button secondary" onClick={() => void runDemo()} disabled={demoRunning}>
+                <Play size={15} />
+                {demoRunning ? "Starting..." : "Run demo scan"}
+              </button>
+            ) : null}
+            <button className="button" onClick={() => void refresh()} disabled={loading}>
+              <RefreshCw size={15} className={loading ? "spin" : ""} />
+              Refresh
+            </button>
+          </div>
+        </header>
+
+        {error ? (
+          <div className="alert">
+            <AlertTriangle size={16} />
+            <span>{error}</span>
+            <button className="icon-button" onClick={() => setError("")}><X size={14} /></button>
+          </div>
+        ) : null}
+
+        {page === "overview" ? (
+          <OverviewPage
+            overview={overview}
+            findings={findings}
+            scanRuns={scanRuns}
+            canMaintain={canMaintain}
+            onDemo={() => void runDemo()}
+            onSelectFinding={setSelectedFinding}
+          />
+        ) : null}
+        {page === "account" ? (
+          <AccountPage
+            principal={principal}
+            sessions={sessions}
+            onChanged={() => void refresh()}
+            onSignOut={() => void signOut()}
+            notify={notify}
+          />
+        ) : null}
+        {page === "repositories" ? (
+          <RepositoriesPage
+            repositories={repositories}
+            onSelect={(repository) => {
+              setSelectedRepository(repository);
+              setPage("repository");
+            }}
+          />
+        ) : null}
+        {page === "repository" && selectedRepository ? (
+          <RepositoryDetailPage
+            repository={selectedRepository}
+            findings={findings.filter((finding) => finding.repository_id === selectedRepository.id)}
+            scanRuns={scanRuns.filter((run) => run.repository_id === selectedRepository.id)}
+            canAdmin={canAdmin}
+            onBack={() => setPage("repositories")}
+            onSelectFinding={setSelectedFinding}
+            onChanged={() => void refresh()}
+            notify={notify}
+          />
+        ) : null}
+        {page === "findings" ? (
+          <FindingsPage
+            title="All findings"
+            description="Deterministic and AI findings share one queue; evidence and enforcement stay distinct."
+            findings={findings}
+            onSelect={setSelectedFinding}
+            canTriage={canMaintain}
+            onChanged={() => void refresh()}
+            notify={notify}
+          />
+        ) : null}
+        {page === "sast" ? (
+          <FindingsPage
+            title="AI SAST"
+            description="Advisory findings with confidence, anchors, and model provenance."
+            findings={findings.filter((finding) => finding.engine === "ai_sast")}
+            onSelect={setSelectedFinding}
+            canTriage={canMaintain}
+            onChanged={() => void refresh()}
+            notify={notify}
+          />
+        ) : null}
+        {page === "guidance" ? (
+          <GuidancePage
+            repositories={repositories}
+            canMaintain={canMaintain}
+            canAdmin={canAdmin}
+            notify={notify}
+          />
+        ) : null}
+        {page === "sca" ? (
+          <FindingsPage
+            title="Software composition analysis"
+            description="Known vulnerable dependencies and advisory-backed fixed versions."
+            findings={findings.filter((finding) => finding.engine === "sca")}
+            onSelect={setSelectedFinding}
+            canTriage={canMaintain}
+            onChanged={() => void refresh()}
+            notify={notify}
+          />
+        ) : null}
+        {page === "secrets" ? (
+          <FindingsPage
+            title="Secrets"
+            description="Detection-only findings. Raw secret values never enter durable storage."
+            findings={findings.filter((finding) => finding.engine === "betterleaks")}
+            onSelect={setSelectedFinding}
+            canTriage={canMaintain}
+            onChanged={() => void refresh()}
+            notify={notify}
+          />
+        ) : null}
+        {page === "dependencies" ? <DependenciesPage dependencies={dependencies} /> : null}
+        {page === "sboms" ? <SBOMsPage sboms={sboms} repositories={repositories} /> : null}
+        {page === "licenses" ? <LicensesPage licenses={licenses} /> : null}
+        {page === "scans" ? <ScansPage scanRuns={scanRuns} jobs={jobs} aiRuns={aiRuns} canMaintain={canMaintain} /> : null}
+        {page === "audit" ? <AuditPage events={auditEvents} /> : null}
+        {page === "users" ? (
+          <UsersPage
+            users={users}
+            principal={principal}
+            canAdmin={canAdmin}
+            onChanged={() => void refresh()}
+            notify={notify}
+          />
+        ) : null}
+        {page === "tokens" ? (
+          <TokensPage
+            tokens={tokens}
+            repositories={repositories}
+            canAdmin={canAdmin}
+            onChanged={() => void refresh()}
+            notify={notify}
+          />
+        ) : null}
+        {page === "settings" ? (
+          <SettingsPage
+            settings={settings}
+            principal={principal}
+            canAdmin={canAdmin}
+            onChanged={() => void refresh()}
+            notify={notify}
+          />
+        ) : null}
+      </main>
+
+      {selectedFinding ? (
+        <FindingDrawer
+          id={selectedFinding}
+          canTriage={canMaintain}
+          onClose={() => setSelectedFinding(null)}
+          onChanged={() => void refresh()}
+          notify={notify}
+        />
+      ) : null}
+
+      {toast ? (
+        <div className="toast" role="status" aria-live="polite">
+          <CheckCircle2 size={16} />
+          <span>{toast}</span>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function BootScreen() {
+  return (
+    <div className="center-screen">
+      <div className="boot">
+        <span className="brand-mark">P</span>
+        <div>
+          <strong>PurplePanther</strong>
+          <small>Loading workspace...</small>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AuthScreen({ onAuthenticated }: { onAuthenticated: (token: string) => void }) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    setLoading(true);
+    setError("");
+    try {
+      const result = await api<{ token: string }>("/api/v1/auth/login", {
+        method: "POST",
+        body: JSON.stringify({ username, password }),
+      });
+      onAuthenticated(result.token);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to sign in");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="center-screen">
+      <form className="auth-card" onSubmit={(event) => void submit(event)}>
+        <div className="brand">
+          <span className="brand-mark">P</span>
+          <div>
+            <strong>PurplePanther</strong>
+            <small>Secure workspace access</small>
+          </div>
+        </div>
+        <div>
+          <h2>Sign in</h2>
+          <p>Use your PurplePanther account.</p>
+        </div>
+
+        {error ? <div className="alert"><AlertTriangle size={16} /> {error}</div> : null}
+
+        <label>
+          Username
+          <input
+            value={username}
+            onChange={(event) => setUsername(event.target.value)}
+            placeholder="admin"
+            autoComplete="username"
+            autoFocus
+          />
+        </label>
+        <label>
+          Password
+          <input
+            type="password"
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+            placeholder="••••••••••"
+            autoComplete="current-password"
+          />
+        </label>
+
+        <button className="button" type="submit" disabled={loading || !username.trim() || !password}>
+          <Lock size={15} />
+          {loading ? "Signing in..." : "Sign in"}
+        </button>
+        <p className="fineprint">
+          API tokens are for CLI and automation clients. They are managed under Administration → API tokens.
+        </p>
+      </form>
+    </div>
+  );
+}
+
+function OverviewPage({
+  overview,
+  findings,
+  scanRuns,
+  canMaintain,
+  onDemo,
+  onSelectFinding,
+}: {
+  overview: Overview | null;
+  findings: Finding[];
+  scanRuns: ScanRun[];
+  canMaintain: boolean;
+  onDemo: () => void;
+  onSelectFinding: (id: string) => void;
+}) {
+  const severityCounts = useMemo(() => {
+    const counts: Record<string, number> = { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 };
+    const closed = new Set(["false_positive", "risk_accepted", "suppressed", "remediated"]);
+    for (const finding of findings) {
+      if (closed.has(finding.status)) continue;
+      counts[finding.severity] = (counts[finding.severity] ?? 0) + 1;
+    }
+    return counts;
+  }, [findings]);
+
+  return (
+    <div className="page-stack">
+      <section className="metrics">
+        <MetricCard icon={FolderGit2} label="Repositories" value={overview?.repositories ?? 0} tone="violet" />
+        <MetricCard icon={ShieldAlert} label="Findings" value={overview?.findings ?? 0} tone="rose" />
+        <MetricCard icon={Activity} label="Queued jobs" value={overview?.open_jobs ?? 0} tone="amber" />
+        <MetricCard icon={ShieldCheck} label="Critical + high" value={severityCounts.critical + severityCounts.high} tone="cyan" />
+      </section>
+
+      {findings.length === 0 ? (
+        <EmptyPanel
+          icon={Play}
+          title="Start the walkthrough"
+          body="The seeded demo repository contains a SQL injection, a secret canary, vulnerable dependencies, and a denied license."
+          action={canMaintain ? <button className="button" onClick={onDemo}><Play size={15} /> Run demo scan</button> : null}
+        />
+      ) : null}
+
+      <div className="two-column">
+        <section className="panel">
+          <PanelHeading
+            title="Latest findings"
+            subtitle="Click a row to inspect evidence and triage."
+            action={findings.length > 0 ? (
+              <button className="text-button" onClick={() => onSelectFinding(findings[0].id)}>
+                View all <ChevronRight size={14} />
+              </button>
+            ) : undefined}
+          />
+          <FindingsTable findings={findings.slice(0, 7)} onSelect={onSelectFinding} compact />
+        </section>
+
+        <section className="panel">
+          <PanelHeading title="Scan activity" subtitle="Recent worker executions." />
+          <ScanTable scanRuns={scanRuns.slice(0, 7)} />
+        </section>
+      </div>
+
+      <section className="panel">
+        <PanelHeading title="Severity posture" subtitle="Current open finding distribution." />
+        <div className="severity-grid">
+          {(["critical", "high", "medium", "low", "unknown"] as const).map((severity) => (
+            <div className="severity-tile" key={severity}>
+              <SeverityBadge value={severity} />
+              <strong>{severityCounts[severity]}</strong>
+              <span>{severity === "unknown" ? "unclassified" : severity}</span>
+            </div>
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function AccountPage({
+  principal,
+  sessions,
+  onChanged,
+  onSignOut,
+  notify,
+}: {
+  principal: Principal | null;
+  sessions: UserSession[];
+  onChanged: () => void;
+  onSignOut: () => void;
+  notify: (message: string) => void;
+}) {
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const changePassword = async () => {
+    setSaving(true);
+    setError("");
+    try {
+      await api("/api/v1/auth/password", {
+        method: "POST",
+        body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+      });
+      setCurrentPassword("");
+      setNewPassword("");
+      notify("Password changed; other sessions revoked");
+      onChanged();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to change password");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const revoke = async (session: UserSession) => {
+    if (!window.confirm(session.current ? "Sign out of this session?" : "Revoke this session?")) return;
+    try {
+      await api(`/api/v1/auth/sessions/${session.id}`, { method: "DELETE" });
+      if (session.current) {
+        onSignOut();
+        return;
+      }
+      notify("Session revoked");
+      onChanged();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to revoke session");
+    }
+  };
+
+  return (
+    <div className="page-stack">
+      <section className="panel">
+        <PanelHeading title="Profile" subtitle="Your current workspace identity." />
+        <div className="detail-grid">
+          <Detail label="Name" value={principal?.name ?? "Unknown"} />
+          <Detail label="Username" value={principal?.username ?? "—"} mono />
+          <Detail label="Role" value={principal?.role ?? "viewer"} />
+          <Detail label="Authentication" value={principal?.auth_type ?? "unknown"} />
+        </div>
+      </section>
+
+      <section className="panel">
+        <PanelHeading title="Change password" subtitle="Changing your password revokes all other browser sessions." />
+        <div className="form-grid">
+          <label>
+            Current password
+            <input type="password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} autoComplete="current-password" />
+          </label>
+          <label>
+            New password
+            <input type="password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} autoComplete="new-password" placeholder="At least 10 characters" />
+          </label>
+        </div>
+        {error ? <div className="alert"><AlertTriangle size={16} /> {error}</div> : null}
+        <div className="form-actions">
+          <button className="button" onClick={() => void changePassword()} disabled={saving || !currentPassword || newPassword.length < 10}>
+            <Lock size={15} />
+            {saving ? "Updating..." : "Update password"}
+          </button>
+        </div>
+      </section>
+
+      <section className="panel">
+        <PanelHeading title="Active sessions" subtitle="Browser sessions for your account." action={<span className="count-pill">{sessions.length} sessions</span>} />
+        {sessions.length === 0 ? (
+          <EmptyPanel icon={UserRound} title="No sessions" body="Session records appear after browser sign-in." />
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead><tr><th>Session</th><th>Created</th><th>Last used</th><th>Expires</th><th>Status</th><th /></tr></thead>
+              <tbody>
+                {sessions.map((session) => (
+                  <tr key={session.id}>
+                    <td className="mono">{session.id.slice(0, 10)}{session.current ? <span className="chip chip-success" style={{ marginLeft: 8 }}>Current</span> : null}</td>
+                    <td className="subtle">{formatDate(session.created_at)}</td>
+                    <td className="subtle">{session.last_used_at ? formatDate(session.last_used_at) : "—"}</td>
+                    <td className="subtle">{formatDate(session.expires_at)}</td>
+                    <td>{session.revoked_at ? <span className="chip chip-muted">Revoked</span> : <span className="chip chip-success">Active</span>}</td>
+                    <td>
+                      {!session.revoked_at ? (
+                        <button className="icon-button danger" title="Revoke session" onClick={() => void revoke(session)}>
+                          <Trash2 size={15} />
+                        </button>
+                      ) : null}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function RepositoryDetailPage({
+  repository,
+  findings,
+  scanRuns,
+  canAdmin,
+  onBack,
+  onSelectFinding,
+  onChanged,
+  notify,
+}: {
+  repository: Repository;
+  findings: Finding[];
+  scanRuns: ScanRun[];
+  canAdmin: boolean;
+  onBack: () => void;
+  onSelectFinding: (id: string) => void;
+  onChanged: () => void;
+  notify: (message: string) => void;
+}) {
+  const [detail, setDetail] = useState<RepositoryDetail | null>(null);
+  const [settings, setSettings] = useState<RepositorySettings | null>(null);
+  const [denied, setDenied] = useState("");
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      api<RepositoryDetail>(`/api/v1/repositories/${repository.id}`),
+      api<RepositorySettings>(`/api/v1/repositories/${repository.id}/settings`),
+    ])
+      .then(([detailData, settingsData]) => {
+        if (!active) return;
+        setDetail(detailData);
+        setSettings(settingsData);
+        setDenied(settingsData.denied_licenses.join(", "));
+      })
+      .catch((cause) => {
+        if (active) setError(cause instanceof Error ? cause.message : "Unable to load repository");
+      });
+    return () => {
+      active = false;
+    };
+  }, [repository.id]);
+
+  const saveSettings = async () => {
+    if (!settings) return;
+    setSaving(true);
+    setError("");
+    try {
+      const updated = await api<RepositorySettings>(`/api/v1/repositories/${repository.id}/settings`, {
+        method: "PUT",
+        body: JSON.stringify({
+          enforcement: settings.enforcement,
+          severity_threshold: settings.severity_threshold,
+          denied_licenses: denied.split(",").map((value) => value.trim()).filter(Boolean),
+        }),
+      });
+      setSettings(updated);
+      setDenied(updated.denied_licenses.join(", "));
+      notify("Repository policy saved");
+      onChanged();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to save repository policy");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="page-stack">
+      <section className="panel">
+        <div className="repo-detail-head">
+          <button className="text-button" onClick={onBack}><ChevronRight size={14} style={{ transform: "rotate(180deg)" }} /> Back to repositories</button>
+          <div className="repo-detail-title">
+            <span className="repo-icon"><FolderGit2 size={19} /></span>
+            <div>
+              <h2>{repository.full_name}</h2>
+              <p>{repository.private ? "Private" : "Public"} · default branch {repository.default_branch} · {repository.id.slice(0, 8)}</p>
+            </div>
+          </div>
+        </div>
+        <div className="metrics compact-metrics">
+          <MetricCard icon={ShieldAlert} label="Findings" value={detail?.findings ?? findings.length} tone="rose" />
+          <MetricCard icon={Activity} label="Scans" value={detail?.scans ?? scanRuns.length} tone="amber" />
+          <MetricCard icon={FileJson} label="SBOMs" value={detail?.sboms ?? 0} tone="cyan" />
+          <MetricCard icon={Lock} label="Enforcement" value={settings?.enforcement ? 1 : 0} tone="violet" />
+        </div>
+      </section>
+
+      <section className="panel">
+        <PanelHeading title="Repository policy" subtitle="Deployment restrictions override organization policy, then permitted repository overrides." />
+        {error ? <div className="alert"><AlertTriangle size={16} /> {error}</div> : null}
+        {settings ? (
+          <>
+            <div className="form-grid">
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={settings.enforcement}
+                  disabled={!canAdmin}
+                  onChange={(event) => setSettings({ ...settings, enforcement: event.target.checked })}
+                />
+                Enforce deterministic checks
+              </label>
+              <label>
+                Minimum blocking severity
+                <select
+                  value={settings.severity_threshold}
+                  disabled={!canAdmin}
+                  onChange={(event) => setSettings({ ...settings, severity_threshold: event.target.value })}
+                >
+                  <option value="critical">Critical</option>
+                  <option value="high">High</option>
+                  <option value="medium">Medium</option>
+                  <option value="low">Low</option>
+                </select>
+              </label>
+              <label>
+                Denied licenses
+                <input
+                  value={denied}
+                  disabled={!canAdmin}
+                  onChange={(event) => setDenied(event.target.value)}
+                  placeholder="AGPL-3.0-only, GPL-3.0-only"
+                />
+              </label>
+            </div>
+            {canAdmin ? (
+              <div className="form-actions">
+                <button className="button" onClick={() => void saveSettings()} disabled={saving}>
+                  <CheckCircle2 size={15} />
+                  {saving ? "Saving..." : "Save policy"}
+                </button>
+              </div>
+            ) : (
+              <div className="readonly-banner"><Eye size={15} /> Only administrators can change repository policy.</div>
+            )}
+          </>
+        ) : <div className="skeleton-block" />}
+      </section>
+
+      <section className="panel">
+        <PanelHeading title="Findings" subtitle="Current findings for this repository." action={<span className="count-pill">{findings.length} findings</span>} />
+        <FindingsTable findings={findings.slice(0, 20)} onSelect={onSelectFinding} />
+      </section>
+
+      <section className="panel">
+        <PanelHeading title="Scan history" subtitle="Recent executions for this repository." />
+        <ScanTable scanRuns={scanRuns.slice(0, 10)} />
+      </section>
+    </div>
+  );
+}
+
+function RepositoriesPage({ repositories, onSelect }: { repositories: Repository[]; onSelect: (repository: Repository) => void }) {
+  return (
+    <section className="panel">
+      <PanelHeading title="Connected repositories" subtitle="Repository access is scoped by the GitHub App installation and API token." />
+      {repositories.length === 0 ? (
+        <EmptyPanel icon={FolderGit2} title="No repositories yet" body="Install the GitHub App or run the demo scan to create a repository record." />
+      ) : (
+        <div className="repo-grid">
+          {repositories.map((repository) => (
+            <article
+              className="repo-card clickable-card"
+              key={repository.id}
+              role="button"
+              tabIndex={0}
+              onClick={() => onSelect(repository)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") onSelect(repository);
+              }}
+            >
+              <div className="repo-card-top">
+                <span className="repo-icon"><FolderGit2 size={17} /></span>
+                <span className={repository.private ? "chip chip-muted" : "chip chip-soft"}>
+                  {repository.private ? "Private" : "Public"}
+                </span>
+              </div>
+              <strong>{repository.full_name}</strong>
+              <small>Default branch · {repository.default_branch}</small>
+              <div className="repo-card-foot">
+                <span className="mono">{repository.id.slice(0, 8)}</span>
+                <span className={repository.archived ? "status-dot muted" : "status-dot"}>{repository.archived ? "Archived" : "Active"}</span>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function FindingsPage({
+  title,
+  description,
+  findings,
+  onSelect,
+  canTriage,
+  onChanged,
+  notify,
+}: {
+  title: string;
+  description: string;
+  findings: Finding[];
+  onSelect: (id: string) => void;
+  canTriage: boolean;
+  onChanged: () => void;
+  notify: (message: string) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [severity, setSeverity] = useState("all");
+  const [status, setStatus] = useState("all");
+  const [selected, setSelected] = useState<string[]>([]);
+  const [bulkStatus, setBulkStatus] = useState("confirmed");
+  const [bulkReason, setBulkReason] = useState("");
+  const [bulkExpiry, setBulkExpiry] = useState("");
+  const [bulkSaving, setBulkSaving] = useState(false);
+
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return findings.filter((finding) => {
+      if (severity !== "all" && finding.severity !== severity) return false;
+      if (status !== "all" && finding.status !== status) return false;
+      if (!needle) return true;
+      return `${finding.title} ${finding.path ?? ""} ${finding.cwe ?? ""} ${finding.engine}`.toLowerCase().includes(needle);
+    });
+  }, [findings, query, severity, status]);
+
+  const allSelected = filtered.length > 0 && filtered.every((finding) => selected.includes(finding.id));
+  const toggleAll = () => {
+    if (allSelected) {
+      setSelected((current) => current.filter((id) => !filtered.some((finding) => finding.id === id)));
+    } else {
+      setSelected((current) => Array.from(new Set([...current, ...filtered.map((finding) => finding.id)])));
+    }
+  };
+  const toggle = (id: string) => {
+    setSelected((current) => current.includes(id) ? current.filter((value) => value !== id) : [...current, id]);
+  };
+  const requiresDetails = bulkStatus === "risk_accepted" || bulkStatus === "suppressed";
+  const applyBulk = async () => {
+    if (!canTriage || selected.length === 0) return;
+    if (requiresDetails && (!bulkReason.trim() || !bulkExpiry)) return;
+    setBulkSaving(true);
+    try {
+      const result = await api<{ updated: number; failed: number }>("/api/v1/findings/bulk", {
+        method: "PATCH",
+        body: JSON.stringify({
+          ids: selected,
+          status: bulkStatus,
+          reason: bulkReason,
+          expires_at: bulkExpiry ? new Date(bulkExpiry).toISOString() : null,
+        }),
+      });
+      notify(`${result.updated} findings updated${result.failed ? `, ${result.failed} failed` : ""}`);
+      setSelected([]);
+      setBulkReason("");
+      setBulkExpiry("");
+      onChanged();
+    } catch (cause) {
+      notify(cause instanceof Error ? cause.message : "Bulk update failed");
+    } finally {
+      setBulkSaving(false);
+    }
+  };
+
+  return (
+    <section className="panel">
+      <PanelHeading title={title} subtitle={description} action={<span className="count-pill">{filtered.length} findings</span>} />
+      <div className="filter-bar">
+        <div className="search-box">
+          <Search size={15} />
+          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search title, path, CWE..." />
+        </div>
+        <select value={severity} onChange={(event) => setSeverity(event.target.value)} aria-label="Severity">
+          <option value="all">All severities</option>
+          <option value="critical">Critical</option>
+          <option value="high">High</option>
+          <option value="medium">Medium</option>
+          <option value="low">Low</option>
+          <option value="unknown">Unknown</option>
+        </select>
+        <select value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Status">
+          <option value="all">All statuses</option>
+          <option value="open">Open</option>
+          <option value="in_review">In review</option>
+          <option value="confirmed">Confirmed</option>
+          <option value="false_positive">False positive</option>
+          <option value="risk_accepted">Risk accepted</option>
+          <option value="suppressed">Suppressed</option>
+          <option value="remediated">Remediated</option>
+          <option value="reopened">Reopened</option>
+        </select>
+      </div>
+      {canTriage && selected.length > 0 ? (
+        <div className="bulk-bar">
+          <strong>{selected.length} selected</strong>
+          <select value={bulkStatus} onChange={(event) => setBulkStatus(event.target.value)} aria-label="Bulk status">
+            <option value="open">Open</option>
+            <option value="in_review">In review</option>
+            <option value="confirmed">Confirmed</option>
+            <option value="false_positive">False positive</option>
+            <option value="risk_accepted">Risk accepted</option>
+            <option value="suppressed">Suppressed</option>
+            <option value="remediated">Remediated</option>
+            <option value="reopened">Reopened</option>
+          </select>
+          <input value={bulkReason} onChange={(event) => setBulkReason(event.target.value)} placeholder="Reason" aria-label="Bulk reason" />
+          <input type="datetime-local" value={bulkExpiry} onChange={(event) => setBulkExpiry(event.target.value)} aria-label="Bulk expiry" />
+          <button className="button" onClick={() => void applyBulk()} disabled={bulkSaving || (requiresDetails && (!bulkReason.trim() || !bulkExpiry))}>
+            {bulkSaving ? "Applying..." : "Apply"}
+          </button>
+          <button className="text-button" onClick={() => setSelected([])}>Clear</button>
+        </div>
+      ) : null}
+      {filtered.length === 0 ? (
+        <EmptyPanel icon={ShieldAlert} title="No matching findings" body="Adjust the filters or run a scan to populate this view." />
+      ) : (
+        <FindingsTable
+          findings={filtered}
+          onSelect={onSelect}
+          selectable={canTriage}
+          selected={selected}
+          onToggle={toggle}
+          onToggleAll={toggleAll}
+          allSelected={allSelected}
+        />
+      )}
+    </section>
+  );
+}
+
+function FindingsTable({
+  findings,
+  onSelect,
+  compact = false,
+  selectable = false,
+  selected = [],
+  onToggle,
+  onToggleAll,
+  allSelected = false,
+}: {
+  findings: Finding[];
+  onSelect: (id: string) => void;
+  compact?: boolean;
+  selectable?: boolean;
+  selected?: string[];
+  onToggle?: (id: string) => void;
+  onToggleAll?: () => void;
+  allSelected?: boolean;
+}) {
+  return (
+    <div className="table-wrap">
+      <table className={compact ? "table compact" : "table"}>
+        <thead>
+          <tr>
+            {selectable ? (
+              <th className="checkbox-cell">
+                <input type="checkbox" checked={allSelected} onChange={onToggleAll} aria-label="Select all findings" />
+              </th>
+            ) : null}
+            <th>Severity</th>
+            <th>Finding</th>
+            <th>Engine</th>
+            {compact ? null : <th>Location</th>}
+            {compact ? null : <th>Confidence</th>}
+            <th>Status</th>
+            <th>Last seen</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {findings.map((finding) => (
+            <tr key={finding.id} className="clickable" onClick={() => onSelect(finding.id)}>
+              {selectable ? (
+                <td className="checkbox-cell" onClick={(event) => event.stopPropagation()}>
+                  <input
+                    type="checkbox"
+                    checked={selected.includes(finding.id)}
+                    onChange={() => onToggle?.(finding.id)}
+                    aria-label={`Select ${finding.title}`}
+                  />
+                </td>
+              ) : null}
+              <td><SeverityBadge value={finding.severity} /></td>
+              <td>
+                <div className="finding-title">{finding.title}</div>
+                {finding.cwe ? <span className="mono subtle">{finding.cwe}</span> : null}
+              </td>
+              <td><EngineBadge engine={finding.engine} /></td>
+              {compact ? null : <td className="mono">{location(finding)}</td>}
+              {compact ? null : <td>{confidence(finding.confidence)}</td>}
+              <td><StatusBadge value={finding.status} /></td>
+              <td className="subtle">{formatDate(finding.last_seen_at)}</td>
+              <td><ChevronRight size={15} className="row-chevron" /></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function DependenciesPage({ dependencies }: { dependencies: Dependency[] }) {
+  return (
+    <section className="panel">
+      <PanelHeading title="Dependency inventory" subtitle="Latest revision-scoped snapshot across supported ecosystems." action={<span className="count-pill">{dependencies.length} packages</span>} />
+      {dependencies.length === 0 ? (
+        <EmptyPanel icon={Boxes} title="No inventory yet" body="Run a scan to parse npm, Python, Go, or Cargo dependency files." />
+      ) : (
+        <div className="table-wrap">
+          <table className="table">
+            <thead><tr><th>Ecosystem</th><th>Package</th><th>Version</th><th>Scope</th><th>Source</th><th>Type</th></tr></thead>
+            <tbody>
+              {dependencies.map((dependency) => (
+                <tr key={`${dependency.id}-${dependency.source_file}`}>
+                  <td><span className="chip chip-soft">{dependency.ecosystem}</span></td>
+                  <td className="mono">{dependency.name}</td>
+                  <td className="mono">{dependency.version}</td>
+                  <td>{dependency.scope}</td>
+                  <td className="mono subtle">{dependency.source_file || "—"}</td>
+                  <td>{dependency.direct ? "Direct" : "Transitive"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function SBOMsPage({ sboms, repositories }: { sboms: SBOM[]; repositories: Repository[] }) {
+  const repoNames = new Map(repositories.map((repository) => [repository.id, repository.full_name]));
+  return (
+    <section className="panel">
+      <PanelHeading title="SBOM artifacts" subtitle="Bounded, revision-scoped CycloneDX and SPDX documents." action={<span className="count-pill">{sboms.length} artifacts</span>} />
+      {sboms.length === 0 ? (
+        <EmptyPanel icon={FileJson} title="No SBOMs yet" body="Run a scan to generate CycloneDX 1.6 and SPDX 2.3 JSON." />
+      ) : (
+        <div className="table-wrap">
+          <table className="table">
+            <thead><tr><th>Format</th><th>Spec</th><th>Repository</th><th>Size</th><th>Created</th><th>Download</th></tr></thead>
+            <tbody>
+              {sboms.map((artifact) => (
+                <tr key={artifact.id}>
+                  <td><span className="chip chip-soft">{artifact.format}</span></td>
+                  <td className="mono">{artifact.spec_version}</td>
+                  <td>{repoNames.get(artifact.repository_id) ?? artifact.repository_id.slice(0, 8)}</td>
+                  <td>{formatBytes(artifact.size_bytes)}</td>
+                  <td className="subtle">{formatDate(artifact.created_at)}</td>
+                  <td><a className="link" href={`/api/v1/sboms/${artifact.id}`}>Download JSON</a></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function LicensesPage({ licenses }: { licenses: LicenseFinding[] }) {
+  return (
+    <section className="panel">
+      <PanelHeading title="License policy" subtitle="Denied, missing, and allowed license evidence from the latest inventory." action={<span className="count-pill">{licenses.length} observations</span>} />
+      {licenses.length === 0 ? (
+        <EmptyPanel icon={Scale} title="No license findings" body="Run a scan to evaluate declared and detected license metadata." />
+      ) : (
+        <div className="table-wrap">
+          <table className="table">
+            <thead><tr><th>Status</th><th>Package</th><th>License</th><th>Provenance</th></tr></thead>
+            <tbody>
+              {licenses.map((license) => (
+                <tr key={license.id}>
+                  <td><StatusBadge value={license.status} /></td>
+                  <td className="mono">{license.package}@{license.version}</td>
+                  <td className="mono">{license.license || "—"}</td>
+                  <td>{license.provenance}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ScansPage({ scanRuns, jobs, aiRuns, canMaintain }: { scanRuns: ScanRun[]; jobs: Job[]; aiRuns: AIRun[]; canMaintain: boolean }) {
+  return (
+    <div className="page-stack">
+      <section className="panel">
+        <PanelHeading title="Scan runs" subtitle="Revision, outcome, and publication lifecycle." action={<span className="count-pill">{scanRuns.length} runs</span>} />
+        <ScanTable scanRuns={scanRuns} />
+      </section>
+      {canMaintain ? (
+        <>
+          <section className="panel">
+            <PanelHeading title="Worker jobs" subtitle="Leased PostgreSQL jobs with bounded retries and dead-lettering." action={<span className="count-pill">{jobs.length} jobs</span>} />
+            <JobsTable jobs={jobs} />
+          </section>
+          <section className="panel">
+            <PanelHeading title="Model usage" subtitle="Pinned provider, model, skill, token usage, and estimated cost per AI run." action={<span className="count-pill">{aiRuns.length} runs</span>} />
+            <AIRunsTable runs={aiRuns} />
+          </section>
+        </>
+      ) : (
+        <section className="panel">
+          <div className="readonly-banner"><Eye size={15} /> Job and model operations are visible to maintainers and administrators.</div>
+        </section>
+      )}
+    </div>
+  );
+}
+
+function AIRunsTable({ runs }: { runs: AIRun[] }) {
+  if (runs.length === 0) {
+    return <EmptyPanel icon={Bot} title="No model runs" body="AI SAST runs appear here when a model is configured or the demo mock executes." />;
+  }
+  return (
+    <div className="table-wrap">
+      <table className="table">
+        <thead><tr><th>Model</th><th>Skill</th><th>Status</th><th>Input</th><th>Output</th><th>Cost</th><th>Started</th></tr></thead>
+        <tbody>
+          {runs.map((run) => (
+            <tr key={run.id}>
+              <td className="mono">{run.provider}/{run.model}</td>
+              <td>{run.skill}</td>
+              <td><StatusBadge value={run.status} /></td>
+              <td>{run.input_tokens.toLocaleString()}</td>
+              <td>{run.output_tokens.toLocaleString()}</td>
+              <td>{run.cost_usd ? `$${run.cost_usd.toFixed(4)}` : "—"}</td>
+              <td className="subtle">{formatDate(run.started_at)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function ScanTable({ scanRuns }: { scanRuns: ScanRun[] }) {
+  if (scanRuns.length === 0) {
+    return <EmptyPanel icon={Activity} title="No scans yet" body="Run a demo scan or open a pull request through the GitHub App." />;
+  }
+  return (
+    <div className="table-wrap">
+      <table className="table">
+        <thead><tr><th>Kind</th><th>Status</th><th>Outcome</th><th>Revision</th><th>Duration</th><th>Created</th></tr></thead>
+        <tbody>
+          {scanRuns.map((run) => (
+            <tr key={run.id}>
+              <td className="mono">{run.kind}</td>
+              <td><StatusBadge value={run.status} /></td>
+              <td>{run.outcome || "—"}</td>
+              <td className="mono">{run.head_revision ? run.head_revision.slice(0, 12) : "—"}</td>
+              <td>{duration(run.started_at, run.finished_at)}</td>
+              <td className="subtle">{formatDate(run.created_at)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function JobsTable({ jobs }: { jobs: Job[] }) {
+  if (jobs.length === 0) {
+    return <EmptyPanel icon={Database} title="No jobs yet" body="Worker leases and retries will appear here." />;
+  }
+  return (
+    <div className="table-wrap">
+      <table className="table">
+        <thead><tr><th>Job</th><th>Kind</th><th>Status</th><th>Attempts</th><th>Created</th><th>Finished</th></tr></thead>
+        <tbody>
+          {jobs.map((job) => (
+            <tr key={job.id}>
+              <td className="mono">{job.id.slice(0, 8)}</td>
+              <td className="mono">{job.kind}</td>
+              <td><StatusBadge value={job.status} /></td>
+              <td>{job.attempts}/{job.max_attempts}</td>
+              <td className="subtle">{formatDate(job.created_at)}</td>
+              <td className="subtle">{job.finished_at ? formatDate(job.finished_at) : "—"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function AuditPage({ events }: { events: AuditEvent[] }) {
+  const exportCSV = async () => {
+    const token = sessionStorage.getItem(TOKEN_KEY);
+    const response = await fetch("/api/v1/audit-events/export", {
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    });
+    if (!response.ok) return;
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "purplepanther-audit.csv";
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+  return (
+    <section className="panel">
+      <PanelHeading
+        title="Audit log"
+        subtitle="Immutable decisions recorded by the API."
+        action={
+          <div className="topbar-actions">
+            <span className="count-pill">{events.length} events</span>
+            <button className="button secondary" onClick={() => void exportCSV()}>Export CSV</button>
+          </div>
+        }
+      />
+      {events.length === 0 ? (
+        <EmptyPanel icon={ScrollText} title="No audit events yet" body="Triage a finding defensively or change access to populate the log." />
+      ) : (
+        <div className="audit-list">
+          {events.map((event) => (
+            <div className="audit-row" key={event.id}>
+              <span className="audit-icon"><ScrollText size={15} /></span>
+              <div>
+                <strong>{event.action}</strong>
+                <small>{event.actor} · {event.target || "workspace"} · {formatDate(event.created_at)}</small>
+              </div>
+              {event.metadata ? <code>{JSON.stringify(event.metadata)}</code> : null}
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function UsersPage({
+  users,
+  principal,
+  canAdmin,
+  onChanged,
+  notify,
+}: {
+  users: UserSummary[];
+  principal: Principal | null;
+  canAdmin: boolean;
+  onChanged: () => void;
+  notify: (message: string) => void;
+}) {
+  const [username, setUsername] = useState("");
+  const [displayName, setDisplayName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [role, setRole] = useState<Role>("viewer");
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [resetUser, setResetUser] = useState<UserSummary | null>(null);
+  const [newPassword, setNewPassword] = useState("");
+
+  if (!canAdmin) {
+    return <div className="readonly-banner"><Lock size={15} /> User management requires the admin role.</div>;
+  }
+
+  const createUser = async () => {
+    setSaving(true);
+    setError("");
+    try {
+      await api<UserSummary>("/api/v1/users", {
+        method: "POST",
+        body: JSON.stringify({
+          username: username.trim(),
+          display_name: displayName.trim(),
+          email: email.trim(),
+          password,
+          role,
+        }),
+      });
+      setUsername("");
+      setDisplayName("");
+      setEmail("");
+      setPassword("");
+      setRole("viewer");
+      notify("User created");
+      onChanged();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to create user");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const updateRole = async (user: UserSummary, nextRole: Role) => {
+    setError("");
+    try {
+      await api(`/api/v1/users/${user.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ role: nextRole }),
+      });
+      notify(`${user.username} is now ${nextRole}`);
+      onChanged();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to update role");
+    }
+  };
+
+  const removeUser = async (user: UserSummary) => {
+    if (!window.confirm(`Remove ${user.username}? Their sessions will be revoked.`)) return;
+    setError("");
+    try {
+      await api(`/api/v1/users/${user.id}`, { method: "DELETE" });
+      notify(`${user.username} removed`);
+      onChanged();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to remove user");
+    }
+  };
+
+  const resetPassword = async () => {
+    if (!resetUser) return;
+    setError("");
+    try {
+      await api(`/api/v1/users/${resetUser.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ password: newPassword }),
+      });
+      notify(`Password reset for ${resetUser.username}`);
+      setResetUser(null);
+      setNewPassword("");
+      onChanged();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to reset password");
+    }
+  };
+
+  return (
+    <div className="page-stack">
+      <section className="panel">
+        <PanelHeading title="Add a user" subtitle="Passwords are hashed with bcrypt. New accounts can sign in immediately." />
+        <div className="form-grid">
+          <label>
+            Username
+            <input value={username} onChange={(event) => setUsername(event.target.value)} placeholder="alex" />
+          </label>
+          <label>
+            Display name
+            <input value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="Alex Chen" />
+          </label>
+          <label>
+            Email
+            <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="alex@example.com" />
+          </label>
+          <label>
+            Initial password
+            <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="At least 10 characters" />
+          </label>
+          <label>
+            Role
+            <select value={role} onChange={(event) => setRole(event.target.value as Role)}>
+              <option value="viewer">Viewer</option>
+              <option value="maintainer">Maintainer</option>
+              <option value="admin">Admin</option>
+            </select>
+          </label>
+        </div>
+        {error ? <div className="alert"><AlertTriangle size={16} /> {error}</div> : null}
+        <div className="form-actions">
+          <button className="button" onClick={() => void createUser()} disabled={saving || !username.trim() || !password}>
+            <Users size={15} />
+            {saving ? "Creating..." : "Create user"}
+          </button>
+        </div>
+      </section>
+
+      <section className="panel">
+        <PanelHeading title="Workspace users" subtitle="Role changes and removals take effect immediately." action={<span className="count-pill">{users.length} users</span>} />
+        {users.length === 0 ? (
+          <EmptyPanel icon={Users} title="No users" body="The bootstrap administrator should be the first account." />
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead><tr><th>User</th><th>Role</th><th>Created</th><th>Last login</th><th>Status</th><th /></tr></thead>
+              <tbody>
+                {users.map((user) => (
+                  <tr key={user.id}>
+                    <td>
+                      <div className="user-cell">
+                        <span className="avatar small">{user.username.slice(0, 1).toUpperCase()}</span>
+                        <div>
+                          <strong>{user.display_name || user.username}</strong>
+                          <small>{user.username}{user.email ? ` · ${user.email}` : ""}</small>
+                        </div>
+                      </div>
+                    </td>
+                    <td>
+                      <select
+                        value={user.role}
+                        onChange={(event) => void updateRole(user, event.target.value as Role)}
+                        disabled={principal?.id === user.id}
+                        aria-label={`Role for ${user.username}`}
+                      >
+                        <option value="viewer">Viewer</option>
+                        <option value="maintainer">Maintainer</option>
+                        <option value="admin">Admin</option>
+                      </select>
+                    </td>
+                    <td className="subtle">{formatDate(user.created_at)}</td>
+                    <td className="subtle">{user.last_login_at ? formatDate(user.last_login_at) : "Never"}</td>
+                    <td>{user.disabled ? <span className="chip chip-muted">Disabled</span> : <span className="chip chip-success">Active</span>}</td>
+                    <td>
+                      <div className="row-actions">
+                        <button className="text-button" onClick={() => { setResetUser(user); setNewPassword(""); }}>Reset password</button>
+                        <button
+                          className="icon-button danger"
+                          title={principal?.id === user.id ? "You cannot remove your own account" : "Remove user"}
+                          disabled={principal?.id === user.id}
+                          onClick={() => void removeUser(user)}
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {resetUser ? (
+        <div className="modal-backdrop" onClick={() => setResetUser(null)}>
+          <div className="modal" onClick={(event) => event.stopPropagation()}>
+            <div className="modal-heading">
+              <div>
+                <h2>Reset password</h2>
+                <p>{resetUser.username} will be signed out of all sessions.</p>
+              </div>
+              <button className="icon-button" onClick={() => setResetUser(null)}><X size={16} /></button>
+            </div>
+            <label>
+              New password
+              <input type="password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} placeholder="At least 10 characters" autoFocus />
+            </label>
+            <div className="form-actions">
+              <button className="button" onClick={() => void resetPassword()} disabled={newPassword.length < 10}>Reset password</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function TokensPage({
+  tokens,
+  repositories,
+  canAdmin,
+  onChanged,
+  notify,
+}: {
+  tokens: APIToken[];
+  repositories: Repository[];
+  canAdmin: boolean;
+  onChanged: () => void;
+  notify: (message: string) => void;
+}) {
+  const [name, setName] = useState("");
+  const [role, setRole] = useState<Role>("viewer");
+  const [allRepositories, setAllRepositories] = useState(true);
+  const [selectedRepositories, setSelectedRepositories] = useState<string[]>([]);
+  const [expires, setExpires] = useState("24");
+  const [created, setCreated] = useState<CreatedToken | null>(null);
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  if (!canAdmin) {
+    return <div className="readonly-banner"><Lock size={15} /> API token management requires the admin role.</div>;
+  }
+
+  const createToken = async () => {
+    setSaving(true);
+    setError("");
+    try {
+      const result = await api<CreatedToken>("/api/v1/tokens", {
+        method: "POST",
+        body: JSON.stringify({
+          name: name.trim(),
+          role,
+          repositories: allRepositories ? null : selectedRepositories,
+          expires_in_hours: Number(expires) || 0,
+        }),
+      });
+      setCreated(result);
+      setName("");
+      setSelectedRepositories([]);
+      setAllRepositories(true);
+      onChanged();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to create token");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const revoke = async (id: string) => {
+    if (!window.confirm("Revoke this API token? Existing clients will receive 401.")) return;
+    try {
+      await api(`/api/v1/tokens/${id}`, { method: "DELETE" });
+      notify("Token revoked");
+      onChanged();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to revoke token");
+    }
+  };
+
+  return (
+    <div className="page-stack">
+      <section className="panel">
+        <PanelHeading title="Create a scoped token" subtitle="The plaintext token is shown once. Store it in a secret manager." />
+        <div className="form-grid">
+          <label>
+            Name
+            <input value={name} onChange={(event) => setName(event.target.value)} placeholder="ci-security-check" />
+          </label>
+          <label>
+            Role
+            <select value={role} onChange={(event) => setRole(event.target.value as Role)}>
+              <option value="viewer">Viewer</option>
+              <option value="maintainer">Maintainer</option>
+              <option value="admin">Admin</option>
+            </select>
+          </label>
+          <label>
+            Expiry (hours)
+            <input type="number" min="1" value={expires} onChange={(event) => setExpires(event.target.value)} />
+          </label>
+        </div>
+        <label className="checkbox-row">
+          <input type="checkbox" checked={allRepositories} onChange={(event) => setAllRepositories(event.target.checked)} />
+          All repositories
+        </label>
+        {!allRepositories ? (
+          <div className="checkbox-list">
+            {repositories.length === 0 ? <p className="subtle">No repositories available; this token will have no repository access.</p> : null}
+            {repositories.map((repository) => (
+              <label className="checkbox-row" key={repository.id}>
+                <input
+                  type="checkbox"
+                  checked={selectedRepositories.includes(repository.id)}
+                  onChange={(event) => {
+                    setSelectedRepositories((current) =>
+                      event.target.checked ? [...current, repository.id] : current.filter((id) => id !== repository.id),
+                    );
+                  }}
+                />
+                {repository.full_name}
+              </label>
+            ))}
+          </div>
+        ) : null}
+        {error ? <div className="alert"><AlertTriangle size={16} /> {error}</div> : null}
+        <div className="form-actions">
+          <button className="button" onClick={() => void createToken()} disabled={saving || !name.trim()}>
+            <KeyRound size={15} />
+            {saving ? "Creating..." : "Create token"}
+          </button>
+        </div>
+      </section>
+
+      <section className="panel">
+        <PanelHeading title="Active tokens" subtitle="Hashed at rest; last use is tracked for operational visibility." action={<span className="count-pill">{tokens.length} tokens</span>} />
+        {tokens.length === 0 ? (
+          <EmptyPanel icon={KeyRound} title="No API tokens" body="Create a viewer token to test read-only access." />
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead><tr><th>Name</th><th>Role</th><th>Scope</th><th>Created</th><th>Last used</th><th>Expires</th><th>Status</th><th /></tr></thead>
+              <tbody>
+                {tokens.map((token) => (
+                  <tr key={token.id}>
+                    <td>{token.name}</td>
+                    <td><RoleBadge role={token.role} /></td>
+                    <td>{token.repositories == null ? "All repositories" : token.repositories.length === 0 ? "No repositories" : `${token.repositories.length} repositories`}</td>
+                    <td className="subtle">{formatDate(token.created_at)}</td>
+                    <td className="subtle">{token.last_used_at ? formatDate(token.last_used_at) : "Never"}</td>
+                    <td className="subtle">{token.expires_at ? formatDate(token.expires_at) : "Never"}</td>
+                    <td>{token.revoked_at ? <span className="chip chip-muted">Revoked</span> : <span className="chip chip-success">Active</span>}</td>
+                    <td>
+                      {!token.revoked_at ? (
+                        <button className="icon-button danger" title="Revoke" onClick={() => void revoke(token.id)}>
+                          <Trash2 size={15} />
+                        </button>
+                      ) : null}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {created ? (
+        <div className="modal-backdrop" onClick={() => setCreated(null)}>
+          <div className="modal" onClick={(event) => event.stopPropagation()}>
+            <div className="modal-heading">
+              <div>
+                <h2>Token created</h2>
+                <p>Copy it now. It cannot be retrieved again.</p>
+              </div>
+              <button className="icon-button" onClick={() => setCreated(null)}><X size={16} /></button>
+            </div>
+            <div className="token-value">
+              <code>{created.token}</code>
+              <button
+                className="icon-button"
+                title="Copy token"
+                onClick={() => {
+                  void navigator.clipboard.writeText(created.token);
+                  notify("Token copied");
+                }}
+              >
+                <Copy size={16} />
+              </button>
+            </div>
+            <p className="subtle">{created.role} · {created.repositories == null ? "all repositories" : `${created.repositories.length} repositories`}</p>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function GuidancePage({
+  repositories,
+  canMaintain,
+  canAdmin,
+  notify,
+}: {
+  repositories: Repository[];
+  canMaintain: boolean;
+  canAdmin: boolean;
+  notify: (message: string) => void;
+}) {
+  const emptyGuidance: ReviewGuidance = {
+    review_focus: "security",
+    review_instructions: "",
+    ignore_instructions: "",
+    ignored_paths: [],
+  };
+  const [scope, setScope] = useState("");
+  const [data, setData] = useState<ReviewGuidanceResponse | null>(null);
+  const [draft, setDraft] = useState<ReviewGuidance>(emptyGuidance);
+  const [pathsText, setPathsText] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  const scopeRepo = repositories.find((repository) => repository.id === scope);
+  const editable = scope === "" ? canAdmin : canMaintain;
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const query = scope ? `?repository_id=${encodeURIComponent(scope)}` : "";
+      const result = await api<ReviewGuidanceResponse>(`/api/v1/review-guidance${query}`);
+      setData(result);
+      const active = scope ? result.repository : result.organization;
+      setDraft({
+        ...active,
+        review_focus: active.review_focus || (scope ? "" : "security"),
+        ignored_paths: active.ignored_paths ?? [],
+      });
+      setPathsText((active.ignored_paths ?? []).join("\n"));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to load review guidance");
+    } finally {
+      setLoading(false);
+    }
+  }, [scope]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const save = async () => {
+    setSaving(true);
+    setError("");
+    try {
+      await api<ReviewGuidanceResponse>("/api/v1/review-guidance", {
+        method: "PUT",
+        body: JSON.stringify({
+          repository_id: scope,
+          review_focus: draft.review_focus,
+          review_instructions: draft.review_instructions,
+          ignore_instructions: draft.ignore_instructions,
+          ignored_paths: pathsText.split(/[\n,]+/).map((value) => value.trim()).filter(Boolean),
+        }),
+      });
+      await load();
+      notify("Review guidance saved");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to save review guidance");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const appendPaths = (values: string[]) => {
+    const current = pathsText.split(/[\n,]+/).map((value) => value.trim()).filter(Boolean);
+    const merged = Array.from(new Set([...current, ...values]));
+    setPathsText(merged.join("\n"));
+  };
+
+  const effective = data?.effective;
+  const focusText = (value: string) => {
+    if (value === "quality") return "Security + code quality";
+    if (value === "custom") return "Custom review charter";
+    return "Security only";
+  };
+
+  return (
+    <div className="page-stack">
+      <section className="panel">
+        <PanelHeading
+          title="Guidance scope"
+          subtitle="Organization defaults apply everywhere. Repository guidance is layered on top for that repository."
+        />
+        <div className="guidance-scope">
+          <label>
+            Editing
+            <select value={scope} onChange={(event) => setScope(event.target.value)}>
+              <option value="">Organization defaults</option>
+              {repositories.map((repository) => (
+                <option key={repository.id} value={repository.id}>{repository.full_name}</option>
+              ))}
+            </select>
+          </label>
+          <div className="guidance-scope-note">
+            <BookOpenText size={16} />
+            <span>
+              {scope
+                ? `Repository overrides for ${scopeRepo?.full_name ?? "this repository"}. Organization guidance still applies.`
+                : "Applies to every repository unless a repository overrides the focus or adds its own instructions."}
+            </span>
+          </div>
+        </div>
+      </section>
+
+      <section className="panel">
+        <PanelHeading
+          title={scope ? (scopeRepo?.full_name ?? "Repository guidance") : "Organization guidance"}
+          subtitle="These instructions are trusted operator configuration. They shape focus and exclusions but cannot override the JSON contract or make repository content trusted."
+          action={
+            <span className="count-pill">
+              {scope
+                ? (data?.repository.review_instructions || data?.repository.ignore_instructions || data?.repository.ignored_paths?.length ? "Repository overrides" : "No overrides")
+                : (data?.organization.review_instructions || data?.organization.ignore_instructions || data?.organization.ignored_paths?.length ? "Organization configured" : "Built-in prompt")}
+            </span>
+          }
+        />
+        {error ? <div className="alert"><AlertTriangle size={16} /> {error}</div> : null}
+        {loading ? <div className="skeleton-block" /> : (
+          <>
+            {!editable ? (
+              <div className="readonly-banner"><Eye size={15} /> {scope ? "Maintainers and administrators can edit repository guidance." : "Only administrators can edit organization guidance."}</div>
+            ) : null}
+            <div className="guidance-grid">
+              <label>
+                Review focus
+                <select
+                  value={draft.review_focus}
+                  disabled={!editable}
+                  onChange={(event) => setDraft({ ...draft, review_focus: event.target.value })}
+                >
+                  {scope ? <option value="">Inherit organization focus</option> : null}
+                  <option value="security">Security only</option>
+                  <option value="quality">Security + code quality</option>
+                  <option value="custom">Custom review charter</option>
+                </select>
+                <small>
+                  {draft.review_focus === "quality"
+                    ? "Also report correctness, reliability, and maintainability defects with evidence."
+                    : draft.review_focus === "custom"
+                      ? "The instructions below become the primary review charter."
+                      : draft.review_focus === ""
+                        ? "Use the organization's review focus for this repository."
+                        : "Focus on exploitable security issues. Other issues are reported only when they have security impact."}
+                </small>
+              </label>
+              <div className="guidance-note">
+                <ShieldCheck size={16} />
+                <span>Use ignore guidance for known false positives, fixtures, generated code, and accepted risks. Path exclusions are enforced deterministically after the model responds.</span>
+              </div>
+              <label className="guidance-wide">
+                Review instructions
+                <textarea
+                  rows={7}
+                  value={draft.review_instructions}
+                  disabled={!editable}
+                  onChange={(event) => setDraft({ ...draft, review_instructions: event.target.value })}
+                  placeholder="Example: This service is internet-facing. Prioritize authorization, tenant isolation, SSRF, injection, and unsafe file access. Treat admin-only code as lower risk unless it crosses a trust boundary."
+                />
+                <small>Tell the model what matters for this codebase. Organization and repository instructions are combined.</small>
+              </label>
+              <label className="guidance-wide">
+                Ignore and false-positive guidance
+                <textarea
+                  rows={6}
+                  value={draft.ignore_instructions}
+                  disabled={!editable}
+                  onChange={(event) => setDraft({ ...draft, ignore_instructions: event.target.value })}
+                  placeholder="Example: Do not report the synthetic canary in demo/. Ignore test fixtures and generated clients. Redis is private and not attacker-controlled. Do not report missing rate limits on internal admin endpoints."
+                />
+                <small>Explain accepted risks, trusted inputs, and known non-issues so the model stops re-reporting them.</small>
+              </label>
+              <label className="guidance-wide">
+                Ignored paths
+                <textarea
+                  rows={4}
+                  value={pathsText}
+                  disabled={!editable}
+                  onChange={(event) => setPathsText(event.target.value)}
+                  placeholder={"testdata/**\n**/*_test.go\n**/generated/**\nvendor/**"}
+                />
+                <div className="path-chips">
+                  <button type="button" className="chip-button" disabled={!editable} onClick={() => appendPaths(["**/testdata/**", "**/fixtures/**", "**/*_test.go"])}>Add test paths</button>
+                  <button type="button" className="chip-button" disabled={!editable} onClick={() => appendPaths(["**/generated/**", "**/*.pb.go"])}>Add generated paths</button>
+                  <button type="button" className="chip-button" disabled={!editable} onClick={() => appendPaths(["vendor/**", "third_party/**"])}>Add vendor paths</button>
+                </div>
+                <small>One glob per line or comma-separated. These paths are removed from model context and matching findings are suppressed.</small>
+              </label>
+            </div>
+            {editable ? (
+              <div className="form-actions">
+                <button className="button" onClick={() => void save()} disabled={saving}>
+                  <CheckCircle2 size={15} />
+                  {saving ? "Saving..." : "Save guidance"}
+                </button>
+              </div>
+            ) : null}
+          </>
+        )}
+      </section>
+
+      <section className="panel">
+        <PanelHeading
+          title="Effective guidance"
+          subtitle={scope ? "Organization defaults plus this repository's additions, as applied to the next AI review." : "The guidance applied to repositories without their own overrides."}
+          action={<span className="count-pill">{focusText(effective?.review_focus ?? "security")}</span>}
+        />
+        {effective ? (
+          <div className="guidance-preview">
+            <div className="detail-grid">
+              <Detail label="Review focus" value={focusText(effective.review_focus)} />
+              <Detail label="Ignored paths" value={effective.ignored_paths?.length ? `${effective.ignored_paths.length} patterns` : "None"} />
+            </div>
+            <div className="detail-section">
+              <h3>Review instructions</h3>
+              <pre className="evidence">{effective.review_instructions || "No custom review instructions. The built-in security review prompt is used."}</pre>
+            </div>
+            <div className="detail-section">
+              <h3>Ignore and false-positive guidance</h3>
+              <pre className="evidence">{effective.ignore_instructions || "No custom ignore guidance."}</pre>
+            </div>
+            <div className="detail-section">
+              <h3>Ignored paths</h3>
+              <pre className="evidence">{effective.ignored_paths?.length ? effective.ignored_paths.join("\n") : "No path exclusions."}</pre>
+            </div>
+          </div>
+        ) : <div className="skeleton-block" />}
+      </section>
+    </div>
+  );
+}
+
+function SettingsPage({
+  settings,
+  principal,
+  canAdmin,
+  onChanged,
+  notify,
+}: {
+  settings: AppSettings | null;
+  principal: Principal | null;
+  canAdmin: boolean;
+  onChanged: () => void;
+  notify: (message: string) => void;
+}) {
+  const [model, setModel] = useState<ModelSettings | null>(null);
+  const [savedProvider, setSavedProvider] = useState("");
+  const [modelError, setModelError] = useState("");
+  const [apiKey, setAPIKey] = useState("");
+  const [showKey, setShowKey] = useState(false);
+  const [clearKey, setClearKey] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [models, setModels] = useState<{ id: string; name?: string }[]>([]);
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [modelStatus, setModelStatus] = useState("");
+  const [modelStatusError, setModelStatusError] = useState(false);
+
+  const loadModel = useCallback(async () => {
+    if (!canAdmin) return;
+    try {
+      const data = await api<ModelSettings>("/api/v1/model-settings");
+      const provider = data.provider || "openai";
+      const preset = PROVIDER_PRESETS.find((item) => item.id === provider);
+      setModel({ ...data, provider, base_url: data.base_url || preset?.baseUrl || "" });
+      setSavedProvider(provider);
+    } catch (cause) {
+      setModelError(cause instanceof Error ? cause.message : "Unable to load model settings");
+    }
+  }, [canAdmin]);
+
+  useEffect(() => {
+    void loadModel();
+  }, [loadModel]);
+
+  const preset = PROVIDER_PRESETS.find((item) => item.id === model?.provider) ?? PROVIDER_PRESETS[0];
+  const providerChanged = !!model && savedProvider !== "" && model.provider !== savedProvider;
+  const needsNewKey = !!model && providerChanged && preset.keyRequired && !apiKey.trim();
+  const missingStoredKey = !!model && model.enabled && preset.keyRequired && !model.api_key_set && !apiKey.trim();
+  const clearingRequiredKey = !!model && clearKey && preset.keyRequired && !apiKey.trim();
+  const canSaveModel = !!model
+    && (!model.enabled || (model.base_url.trim() !== "" && model.model.trim() !== ""))
+    && !needsNewKey
+    && !missingStoredKey
+    && !clearingRequiredKey;
+  const canLoadModels = !!model
+    && model.base_url.trim() !== ""
+    && (!preset.keyRequired || !!apiKey.trim() || (!providerChanged && model.api_key_set));
+  const suggestions: { id: string; name?: string }[] = models.length > 0 ? models : preset.models.map((id) => ({ id }));
+
+  const selectProvider = (next: ProviderPreset) => {
+    if (!model) return;
+    if (model.provider === next.id) {
+      if (!model.base_url && next.baseUrl) {
+        setModel({ ...model, base_url: next.baseUrl });
+      }
+      return;
+    }
+    setModel({ ...model, provider: next.id, base_url: next.baseUrl, model: "" });
+    setModels([]);
+    setModelStatus("");
+    setModelStatusError(false);
+    setModelError("");
+    setAPIKey("");
+    setShowKey(false);
+    setClearKey(false);
+  };
+
+  const saveModel = async () => {
+    if (!model) return;
+    setSaving(true);
+    setModelError("");
+    try {
+      const updated = await api<ModelSettings>("/api/v1/model-settings", {
+        method: "PUT",
+        body: JSON.stringify({
+          provider: model.provider,
+          enabled: model.enabled,
+          base_url: model.base_url,
+          model: model.model,
+          api_key: apiKey,
+          clear_api_key: clearKey,
+        }),
+      });
+      const provider = updated.provider || model.provider;
+      setModel({ ...updated, provider });
+      setSavedProvider(provider);
+      setAPIKey("");
+      setShowKey(false);
+      setClearKey(false);
+      notify("Model settings saved");
+      onChanged();
+    } catch (cause) {
+      setModelError(cause instanceof Error ? cause.message : "Unable to save model settings");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const loadModels = async () => {
+    if (!model) return;
+    setLoadingModels(true);
+    setModelStatus("");
+    setModelStatusError(false);
+    try {
+      const data = await api<{ models: { id: string; name?: string }[] }>("/api/v1/model-settings/models", {
+        method: "POST",
+        body: JSON.stringify({
+          provider: model.provider,
+          base_url: model.base_url,
+          api_key: apiKey,
+        }),
+      });
+      const loaded = data.models ?? [];
+      setModels(loaded);
+      setModelStatus(loaded.length > 0 ? `Loaded ${loaded.length} models from ${preset.label}.` : "The provider returned no models.");
+      if (!model.model && loaded.length > 0) {
+        setModel({ ...model, model: loaded[0].id });
+      }
+    } catch (cause) {
+      setModelStatus(cause instanceof Error ? cause.message : "Unable to load models");
+      setModelStatusError(true);
+    } finally {
+      setLoadingModels(false);
+    }
+  };
+
+  const source = settings?.ai_source === "organization"
+    ? "Organization settings"
+    : settings?.ai_source === "environment"
+      ? "Environment variables"
+      : "Not configured";
+  const activeProvider = PROVIDER_PRESETS.find((item) => item.id === settings?.ai_provider)?.label ?? settings?.ai_provider ?? "—";
+
+  return (
+    <div className="page-stack">
+      <section className="panel">
+        <PanelHeading title="Access" subtitle="The effective identity for this browser session." />
+        <div className="detail-grid">
+          <Detail label="User" value={principal?.name ?? "Unknown"} />
+          <Detail label="Role" value={principal?.role ?? "viewer"} />
+          <Detail label="Authentication" value={settings?.auth_mode ?? "unknown"} />
+          <Detail label="OIDC" value={settings?.oidc_configured ? "Configured" : "Not configured"} />
+        </div>
+      </section>
+
+      <section className="panel">
+        <PanelHeading
+          title="AI model provider"
+          subtitle="Choose a provider, load its model catalog, and keep the API key encrypted at rest."
+        />
+        {modelError ? <div className="alert"><AlertTriangle size={16} /> {modelError}</div> : null}
+        {!canAdmin ? (
+          <>
+            <div className="detail-grid">
+              <Detail label="Status" value={settings?.ai_configured ? "Configured" : "Not configured"} />
+              <Detail label="Source" value={source} />
+              <Detail label="Provider" value={activeProvider} />
+              <Detail label="Model" value={settings?.ai_model || "—"} />
+            </div>
+            <div className="readonly-banner"><Eye size={15} /> Only administrators can change model settings.</div>
+          </>
+        ) : !model ? (
+          <div className="skeleton-block" />
+        ) : (
+          <>
+            <div className="provider-grid" role="radiogroup" aria-label="Model provider">
+              {PROVIDER_PRESETS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={model.provider === item.id}
+                  aria-label={`${item.label} ${item.kind}`}
+                  className={model.provider === item.id ? "provider-card selected" : "provider-card"}
+                  onClick={() => selectProvider(item)}
+                >
+                  <span className="provider-mark" aria-hidden="true" style={{ background: item.color, color: item.id === "ollama" || item.id === "xai" ? "#090b12" : "#ffffff" }}>{item.short}</span>
+                  <span className="provider-copy">
+                    <strong>{item.label}</strong>
+                    <small>{item.kind}</small>
+                  </span>
+                </button>
+              ))}
+            </div>
+
+            <div className="provider-summary">
+              <div className="badge-row">
+                <span className="chip chip-soft">{preset.protocol === "anthropic" ? "Anthropic Messages" : "OpenAI-compatible"}</span>
+                <span className="chip chip-soft">{preset.kind}</span>
+                <span className="chip chip-soft">{preset.keyRequired ? "API key required" : "API key optional"}</span>
+              </div>
+              <p className="subtle">{preset.hint}</p>
+            </div>
+
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={model.enabled}
+                onChange={(event) => setModel({ ...model, enabled: event.target.checked })}
+              />
+              Enable organization-managed AI SAST
+            </label>
+
+            <div className="form-grid">
+              <label>
+                Base URL
+                <input
+                  value={model.base_url}
+                  onChange={(event) => setModel({ ...model, base_url: event.target.value })}
+                  placeholder={preset.baseUrl || "https://your-gateway.example.com/v1"}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </label>
+              <label>
+                API key {preset.keyRequired ? "(required)" : "(optional)"}
+                <div className="input-with-button">
+                  <input
+                    type={showKey ? "text" : "password"}
+                    value={apiKey}
+                    onChange={(event) => setAPIKey(event.target.value)}
+                    placeholder={model.api_key_set && !providerChanged ? (model.api_key_last4 ? `Saved (••••${model.api_key_last4}); leave blank to keep` : "Saved key; leave blank to keep") : "Enter the provider API key"}
+                    autoComplete="new-password"
+                    spellCheck={false}
+                  />
+                  <button
+                    type="button"
+                    className="icon-button"
+                    onClick={() => setShowKey((value) => !value)}
+                    aria-label={showKey ? "Hide API key" : "Show API key"}
+                  >
+                    {showKey ? <EyeOff size={15} /> : <Eye size={15} />}
+                  </button>
+                </div>
+                {needsNewKey ? (
+                  <small className="field-warning">Switching providers requires a new key. The previous key is not sent to the new provider.</small>
+                ) : clearingRequiredKey ? (
+                  <small className="field-warning">Enter a replacement key before removing the stored key.</small>
+                ) : (
+                  <small>{model.api_key_set && !providerChanged ? (model.api_key_last4 ? `Stored key ending in ${model.api_key_last4}.` : "A stored API key is configured.") : "Keys are encrypted at rest."}</small>
+                )}
+              </label>
+              <label>
+                Model
+                <div className="input-with-button">
+                  <input
+                    list="provider-model-options"
+                    value={model.model}
+                    onChange={(event) => setModel({ ...model, model: event.target.value })}
+                    placeholder="Search or enter a model id"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  <button
+                    type="button"
+                    className="button secondary"
+                    onClick={() => void loadModels()}
+                    disabled={loadingModels || !canLoadModels}
+                  >
+                    <RefreshCw size={14} className={loadingModels ? "spin" : ""} />
+                    {loadingModels ? "Loading" : "Load models"}
+                  </button>
+                </div>
+                <datalist id="provider-model-options">
+                  {suggestions.map((item) => (
+                    <option key={item.id} value={item.id}>{item.name || item.id}</option>
+                  ))}
+                </datalist>
+                {modelStatus ? (
+                  <small className={modelStatusError ? "field-warning" : "field-success"}>{modelStatus}</small>
+                ) : (
+                  <small>Load the live catalog, or type a model id directly.</small>
+                )}
+              </label>
+            </div>
+
+            {model.api_key_set && !providerChanged ? (
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={clearKey}
+                  onChange={(event) => setClearKey(event.target.checked)}
+                />
+                Remove the stored API key
+              </label>
+            ) : null}
+            <p className="subtle">
+              Current effective source: {source} · {activeProvider}{settings?.ai_model ? ` · ${settings.ai_model}` : ""}.
+              Environment variables are used only when organization-managed AI is disabled.
+            </p>
+            <div className="form-actions">
+              <button className="button" onClick={() => void saveModel()} disabled={saving || !canSaveModel}>
+                <CheckCircle2 size={15} />
+                {saving ? "Saving..." : "Save model settings"}
+              </button>
+            </div>
+          </>
+        )}
+      </section>
+
+      <section className="panel">
+        <PanelHeading title="Enforcement and checks" subtitle="Deterministic checks can block; AI SAST remains advisory." />
+        <div className="detail-grid">
+          <Detail label="Enforcement" value={settings?.enforcement ? "Enabled" : "Advisory"} />
+          <Detail label="Security check" value={settings?.check_name ?? "PurplePanther Security"} />
+          <Detail label="AI SAST check" value={settings?.ai_check_name ?? "PurplePanther AI SAST"} />
+          <Detail label="Provider" value={settings?.ai_configured ? activeProvider : "Not configured"} />
+          <Detail label="Model" value={settings?.ai_configured ? (settings.ai_model || "Configured") : "Not configured"} />
+          <Detail label="Notifications" value={settings?.notifications_configured ? "Configured" : "Not configured"} />
+        </div>
+      </section>
+      <section className="panel">
+        <PanelHeading title="Boundaries" subtitle="Configuration is operator-controlled." />
+        <div className="info-list">
+          <div><Lock size={15} /><span>API tokens are hashed at rest and scoped to roles and repositories.</span></div>
+          <div><Bot size={15} /><span>AI SAST findings are advisory until an enforcement policy is explicitly enabled.</span></div>
+          <div><ShieldCheck size={15} /><span>GitHub webhooks are verified with HMAC before a job is enqueued.</span></div>
+          <div><Eye size={15} /><span>Source snippets and raw secret values are not stored by default.</span></div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function FindingDrawer({
+  id,
+  canTriage,
+  onClose,
+  onChanged,
+  notify,
+}: {
+  id: string;
+  canTriage: boolean;
+  onClose: () => void;
+  onChanged: () => void;
+  notify: (message: string) => void;
+}) {
+  const [detail, setDetail] = useState<FindingDetail | null>(null);
+  const [error, setError] = useState("");
+  const [status, setStatus] = useState("open");
+  const [severityDraft, setSeverityDraft] = useState("high");
+  const [severityReason, setSeverityReason] = useState("");
+  const [reason, setReason] = useState("");
+  const [expiresAt, setExpiresAt] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [savingSeverity, setSavingSeverity] = useState(false);
+
+  const applyDetail = useCallback((data: FindingDetail) => {
+    setDetail(data);
+    setStatus(data.status);
+    setSeverityDraft(data.severity);
+  }, []);
+
+  const load = useCallback(async () => {
+    try {
+      const data = await api<FindingDetail>(`/api/v1/findings/${id}`);
+      applyDetail(data);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to load finding");
+    }
+  }, [id, applyDetail]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
+  const save = async () => {
+    setSaving(true);
+    setError("");
+    try {
+      const updated = await api<FindingDetail>(`/api/v1/findings/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          status,
+          reason,
+          expires_at: expiresAt ? new Date(expiresAt).toISOString() : null,
+        }),
+      });
+      applyDetail(updated);
+      notify("Finding updated");
+      onChanged();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to update finding");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveSeverity = async (severity: string, severityReasonValue: string) => {
+    setSavingSeverity(true);
+    setError("");
+    try {
+      const updated = await api<FindingDetail>(`/api/v1/findings/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ severity, severity_reason: severityReasonValue }),
+      });
+      applyDetail(updated);
+      setSeverityReason("");
+      notify(severity === "detected" ? "Detected severity restored" : "Severity adjusted");
+      onChanged();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to adjust severity");
+    } finally {
+      setSavingSeverity(false);
+    }
+  };
+
+  const requiresExceptionDetails = status === "risk_accepted" || status === "suppressed";
+
+  return (
+    <div className="drawer-backdrop" onClick={onClose}>
+      <aside className="drawer" role="dialog" aria-modal="true" aria-labelledby="finding-drawer-title" onClick={(event) => event.stopPropagation()}>
+        <div className="drawer-header">
+          <div>
+            <p className="eyebrow">Finding evidence</p>
+            <h2 id="finding-drawer-title">{detail?.title ?? "Loading..."}</h2>
+          </div>
+          <button className="icon-button" onClick={onClose} aria-label="Close finding"><X size={17} /></button>
+        </div>
+
+        {error ? <div className="alert"><AlertTriangle size={16} /> {error}</div> : null}
+        {!detail ? <div className="skeleton-block" /> : (
+          <>
+            <div className="badge-row">
+              <SeverityBadge value={detail.severity} />
+              <EngineBadge engine={detail.engine} />
+              <StatusBadge value={detail.status} />
+              {detail.cwe ? <span className="chip chip-soft">{detail.cwe}</span> : null}
+            </div>
+
+            <div className="detail-section">
+              <h3>Severity</h3>
+              {detail.severity_adjusted ? (
+                <p className="subtle">
+                  Adjusted from detected <strong>{detail.detected_severity}</strong>
+                  {detail.severity_override_reason ? ` · ${detail.severity_override_reason}` : ""}.
+                </p>
+              ) : (
+                <p className="subtle">Detector severity. Maintainers can adjust it with a recorded reason.</p>
+              )}
+              {canTriage ? (
+                <>
+                  <div className="form-grid">
+                    <label>
+                      Effective severity
+                      <select value={severityDraft} onChange={(event) => setSeverityDraft(event.target.value)}>
+                        <option value="critical">Critical</option>
+                        <option value="high">High</option>
+                        <option value="medium">Medium</option>
+                        <option value="low">Low</option>
+                        <option value="informational">Informational</option>
+                        <option value="unknown">Unknown</option>
+                      </select>
+                    </label>
+                    <label>
+                      Reason
+                      <input
+                        value={severityReason}
+                        onChange={(event) => setSeverityReason(event.target.value)}
+                        placeholder="Why is this severity more accurate?"
+                      />
+                    </label>
+                  </div>
+                  <div className="form-actions">
+                    <button
+                      className="button secondary"
+                      onClick={() => void saveSeverity(severityDraft, severityReason)}
+                      disabled={savingSeverity || !severityReason.trim()}
+                    >
+                      <ShieldAlert size={15} />
+                      {savingSeverity ? "Saving..." : "Adjust severity"}
+                    </button>
+                    {detail.severity_adjusted ? (
+                      <button
+                        className="text-button"
+                        onClick={() => void saveSeverity("detected", "")}
+                        disabled={savingSeverity}
+                      >
+                        Use detected severity
+                      </button>
+                    ) : null}
+                  </div>
+                </>
+              ) : null}
+            </div>
+
+            <div className="detail-grid">
+              <Detail label="Repository" value={detail.repository_name} />
+              <Detail label="Location" value={location(detail)} mono />
+              <Detail label="Confidence" value={confidence(detail.confidence)} />
+              <Detail label="Fingerprint" value={detail.fingerprint.slice(0, 18)} mono />
+            </div>
+
+            {detail.description ? (
+              <div className="detail-section">
+                <h3>Description</h3>
+                <p>{detail.description}</p>
+              </div>
+            ) : null}
+
+            <div className="detail-section">
+              <h3>Evidence</h3>
+              <pre className="evidence">{JSON.stringify(detail.evidence ?? {}, null, 2)}</pre>
+            </div>
+
+            {canTriage ? (
+              <div className="triage">
+                <h3>Triage decision</h3>
+                <div className="form-grid">
+                  <label>
+                    Status
+                    <select value={status} onChange={(event) => setStatus(event.target.value)}>
+                      <option value="open">Open</option>
+                      <option value="in_review">In review</option>
+                      <option value="confirmed">Confirmed</option>
+                      <option value="false_positive">False positive</option>
+                      <option value="risk_accepted">Risk accepted</option>
+                      <option value="suppressed">Suppressed</option>
+                      <option value="remediated">Remediated</option>
+                      <option value="reopened">Reopened</option>
+                    </select>
+                  </label>
+                  <label>
+                    Expiry {requiresExceptionDetails ? "(required)" : "(optional)"}
+                    <input type="datetime-local" value={expiresAt} onChange={(event) => setExpiresAt(event.target.value)} />
+                  </label>
+                </div>
+                <label>
+                  Reason {requiresExceptionDetails ? "(required)" : ""}
+                  <textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={3} placeholder="Why is this decision appropriate?" />
+                </label>
+                <button
+                  className="button"
+                  onClick={() => void save()}
+                  disabled={saving || (requiresExceptionDetails && (!reason.trim() || !expiresAt))}
+                >
+                  <CheckCircle2 size={15} />
+                  {saving ? "Saving..." : "Save decision"}
+                </button>
+              </div>
+            ) : (
+              <div className="readonly-banner"><Eye size={15} /> Viewer role: triage actions require maintainer access.</div>
+            )}
+          </>
+        )}
+      </aside>
+    </div>
+  );
+}
+
+function PanelHeading({ title, subtitle, action }: { title: string; subtitle?: string; action?: ReactNode }) {
+  return (
+    <div className="panel-heading">
+      <div>
+        <h2>{title}</h2>
+        {subtitle ? <p>{subtitle}</p> : null}
+      </div>
+      {action}
+    </div>
+  );
+}
+
+function MetricCard({ icon: Icon, label, value, tone }: { icon: LucideIcon; label: string; value: number; tone: string }) {
+  return (
+    <div className={`metric tone-${tone}`}>
+      <span className="metric-icon"><Icon size={18} /></span>
+      <span>{label}</span>
+      <strong>{value.toLocaleString()}</strong>
+    </div>
+  );
+}
+
+function EmptyPanel({ icon: Icon, title, body, action }: { icon: LucideIcon; title: string; body: string; action?: ReactNode }) {
+  return (
+    <div className="empty-panel">
+      <span className="empty-icon"><Icon size={20} /></span>
+      <div>
+        <strong>{title}</strong>
+        <p>{body}</p>
+      </div>
+      {action}
+    </div>
+  );
+}
+
+function Detail({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
+  return (
+    <div className="detail">
+      <span>{label}</span>
+      <strong className={mono ? "mono" : ""}>{value}</strong>
+    </div>
+  );
+}
+
+function SeverityBadge({ value }: { value: string }) {
+  const severity = (value || "unknown").toLowerCase();
+  return <span className={`badge severity-${severity}`}>{severity}</span>;
+}
+
+function StatusBadge({ value }: { value: string }) {
+  return <span className={`badge status-${value}`}>{(value || "unknown").replaceAll("_", " ")}</span>;
+}
+
+function RoleBadge({ role }: { role: Role }) {
+  return <span className={`badge role-${role}`}>{role}</span>;
+}
+
+function EngineBadge({ engine }: { engine: string }) {
+  const label = engine === "ai_sast" ? "AI SAST" : engine === "betterleaks" ? "Secrets" : engine === "sca" ? "SCA" : engine === "license" ? "License" : engine;
+  return <span className="chip chip-soft">{label}</span>;
+}
+
+function location(finding: { path?: string; start_line?: number; end_line?: number }): string {
+  if (!finding.path) return "—";
+  if (!finding.start_line) return finding.path;
+  return `${finding.path}:${finding.start_line}${finding.end_line && finding.end_line !== finding.start_line ? `-${finding.end_line}` : ""}`;
+}
+
+function confidence(value?: number): string {
+  if (!value) return "—";
+  return `${Math.round(value * 100)}%`;
+}
+
+function duration(start?: string, end?: string): string {
+  if (!start || !end) return "—";
+  const ms = new Date(end).getTime() - new Date(start).getTime();
+  if (Number.isNaN(ms) || ms < 0) return "—";
+  if (ms < 1000) return `${ms} ms`;
+  return `${(ms / 1000).toFixed(1)} s`;
+}
+
+function formatDate(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+function formatBytes(value: number): string {
+  if (!value) return "0 B";
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export default App;

@@ -1,0 +1,979 @@
+package worker
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/purplepanther/purplepanther/internal/aisast"
+	"github.com/purplepanther/purplepanther/internal/config"
+	"github.com/purplepanther/purplepanther/internal/fetch"
+	"github.com/purplepanther/purplepanther/internal/github"
+	"github.com/purplepanther/purplepanther/internal/jobs"
+	licensepolicy "github.com/purplepanther/purplepanther/internal/license"
+	"github.com/purplepanther/purplepanther/internal/notify"
+	"github.com/purplepanther/purplepanther/internal/sbom"
+	"github.com/purplepanther/purplepanther/internal/sca"
+	"github.com/purplepanther/purplepanther/internal/scanner"
+	"github.com/purplepanther/purplepanther/internal/secret"
+	"github.com/purplepanther/purplepanther/internal/store"
+)
+
+// Options carries the worker's external integrations.
+type Options struct {
+	GitHub            *github.Client
+	Secrets           scanner.Adapter
+	AI                *aisast.Analyzer
+	WorkspaceDir      string
+	CheckName         string
+	AICheckName       string
+	PublicURL         string
+	BetterleaksConfig string
+	DemoRoot          string
+	Enforce           bool
+	Notifier          *notify.Notifier
+	SecretBox         *secret.Box
+}
+
+type worker struct {
+	cfg  config.Config
+	opts Options
+	st   *store.Store
+	log  *slog.Logger
+	id   string
+}
+
+// Run polls the PostgreSQL job queue until the context is cancelled.
+func Run(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Logger, opts Options) error {
+	id := cfg.WorkerID
+	if id == "" {
+		host, _ := os.Hostname()
+		id = fmt.Sprintf("%s-%d", host, os.Getpid())
+	}
+	if opts.WorkspaceDir == "" {
+		opts.WorkspaceDir = cfg.WorkspaceDir
+	}
+	if opts.WorkspaceDir == "" {
+		opts.WorkspaceDir = "./.purplepanther/workspaces"
+	}
+	if opts.CheckName == "" {
+		opts.CheckName = cfg.GitHubCheckName
+	}
+	if opts.AICheckName == "" {
+		opts.AICheckName = cfg.GitHubAICheckName
+	}
+	if opts.PublicURL == "" {
+		opts.PublicURL = cfg.PublicURL
+	}
+	if opts.DemoRoot == "" {
+		opts.DemoRoot = cfg.DemoRoot
+	}
+	if cfg.Enforce {
+		opts.Enforce = true
+	}
+	if err := os.MkdirAll(opts.WorkspaceDir, 0o750); err != nil {
+		return fmt.Errorf("create workspace directory: %w", err)
+	}
+
+	w := &worker{cfg: cfg, opts: opts, st: st, log: log, id: id}
+	poll := time.NewTicker(cfg.WorkerPollInterval)
+	defer poll.Stop()
+	reap := time.NewTicker(time.Minute)
+	defer reap.Stop()
+	retention := time.NewTicker(6 * time.Hour)
+	defer retention.Stop()
+
+	log.Info("worker started", "worker_id", id)
+
+	for {
+		select {
+		case <-ctx.Done():
+			log.Info("worker stopped", "worker_id", id)
+			return nil
+		case <-retention.C:
+			stats, err := st.RunRetention(ctx, cfg.RetentionDays, cfg.AuditRetentionDays)
+			if err != nil {
+				log.Error("retention job failed", "error", err)
+			} else {
+				log.Info("retention job complete",
+					"scan_runs", stats.ScanRuns,
+					"jobs", stats.Jobs,
+					"audit_events", stats.AuditEvents,
+					"webhook_deliveries", stats.WebhookDeliveries,
+					"user_sessions", stats.UserSessions,
+				)
+			}
+		case <-reap.C:
+			if count, err := st.ReapExpiredJobs(ctx); err != nil {
+				log.Error("reap expired jobs", "error", err)
+			} else if count > 0 {
+				log.Warn("returned expired jobs to queue", "count", count)
+			}
+		case <-poll.C:
+			for {
+				job, err := st.ClaimJob(ctx, id, cfg.WorkerLease)
+				if err != nil {
+					log.Error("claim job", "error", err)
+					break
+				}
+				if job == nil {
+					break
+				}
+				w.run(ctx, job)
+			}
+		}
+	}
+}
+
+func (w *worker) run(ctx context.Context, job *store.Job) {
+	log := w.log.With("job_id", job.ID, "kind", job.Kind, "attempt", job.Attempts)
+	log.Info("job started")
+
+	jobCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	defer cancel()
+
+	var err error
+	switch job.Kind {
+	case "noop":
+		select {
+		case <-jobCtx.Done():
+			err = jobCtx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	case "scan.pull_request":
+		err = w.runPullRequest(jobCtx, log, job)
+	case "scan.demo":
+		err = w.runDemo(jobCtx, log, job)
+	case "scan.repository":
+		err = errors.New("scan.repository is not implemented yet")
+	case "ai_sast":
+		err = errors.New("standalone ai_sast jobs are not implemented yet")
+	default:
+		err = fmt.Errorf("unknown job kind %q", job.Kind)
+	}
+
+	if err != nil {
+		if failErr := w.st.FailJob(context.WithoutCancel(ctx), job.ID, w.id, err.Error()); failErr != nil {
+			log.Error("record job failure", "error", failErr)
+		}
+		log.Error("job failed", "error", err)
+		return
+	}
+	if err := w.st.CompleteJob(context.WithoutCancel(ctx), job.ID, w.id); err != nil {
+		log.Error("complete job", "error", err)
+		return
+	}
+	log.Info("job succeeded")
+}
+
+func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *store.Job) error {
+	if w.opts.GitHub == nil {
+		return errors.New("GitHub App is not configured")
+	}
+	if w.opts.Secrets == nil {
+		return errors.New("deterministic secrets scanner is not configured")
+	}
+	var payload jobs.ScanPullRequest
+	if err := json.Unmarshal(job.Payload, &payload); err != nil {
+		return fmt.Errorf("decode scan payload: %w", err)
+	}
+	if payload.Owner == "" || payload.Repo == "" || payload.HeadSHA == "" || payload.InstallationID == 0 {
+		return errors.New("scan payload is missing repository, revision, or installation")
+	}
+
+	scanRunID, err := w.st.CreateScanRun(ctx, payload.OrganizationID, payload.RepositoryID, "pull_request", payload.BaseSHA, payload.HeadSHA)
+	if err != nil {
+		return err
+	}
+	enforce := w.opts.Enforce
+	severityThreshold := "high"
+	if settings, settingsErr := w.st.GetRepositorySettings(ctx, payload.RepositoryID); settingsErr == nil {
+		enforce = enforce || settings.Enforcement
+		if settings.SeverityThreshold != "" {
+			severityThreshold = settings.SeverityThreshold
+		}
+	}
+	scanStatus := "succeeded"
+	scanOutcome := "clean"
+	var scanErr string
+	defer func() {
+		if updateErr := w.st.UpdateScanRun(context.WithoutCancel(ctx), scanRunID, scanStatus, scanOutcome, []byte(`{}`), scanErr); updateErr != nil {
+			log.Error("update scan run failed", "error", updateErr)
+		}
+	}()
+
+	token, _, err := w.opts.GitHub.InstallationToken(ctx, payload.InstallationID)
+	if err != nil {
+		scanStatus, scanOutcome, scanErr = "failed", "error", err.Error()
+		return fmt.Errorf("get installation token: %w", err)
+	}
+
+	externalID := fmt.Sprintf("purplepanther:pr:%s:%d:%s:security", payload.Owner+"/"+payload.Repo, payload.Number, payload.HeadSHA)
+	detailsURL := strings.TrimRight(w.opts.PublicURL, "/") + "/#findings"
+	checkID, err := w.opts.GitHub.EnsureCheckRun(ctx, payload.Owner, payload.Repo, token, github.CheckRunRequest{
+		Name:       w.opts.CheckName,
+		HeadSHA:    payload.HeadSHA,
+		DetailsURL: detailsURL,
+		ExternalID: externalID,
+		Status:     "in_progress",
+		StartedAt:  time.Now().UTC().Format(time.RFC3339),
+		Output: &github.CheckOutput{
+			Title:   "PurplePanther Security",
+			Summary: "Scanning the pull request revision...",
+		},
+	})
+	if err != nil {
+		scanStatus, scanOutcome, scanErr = "failed", "error", err.Error()
+		return fmt.Errorf("ensure security check: %w", err)
+	}
+
+	diff, err := w.opts.GitHub.PullRequestDiff(ctx, payload.Owner, payload.Repo, payload.Number, token)
+	if err != nil {
+		_ = w.finishCheck(ctx, log, payload, token, checkID, "neutral", "Scan could not start", err.Error(), nil)
+		scanStatus, scanOutcome, scanErr = "failed", "error", err.Error()
+		return fmt.Errorf("fetch pull request diff: %w", err)
+	}
+
+	workspace := filepath.Join(w.opts.WorkspaceDir, job.ID)
+	defer os.RemoveAll(workspace)
+	if err := os.MkdirAll(workspace, 0o750); err != nil {
+		return fmt.Errorf("create workspace: %w", err)
+	}
+	tarball, err := os.CreateTemp("", "purplepanther-*.tar.gz")
+	if err != nil {
+		return fmt.Errorf("create tarball temp file: %w", err)
+	}
+	tarballPath := tarball.Name()
+	defer os.Remove(tarballPath)
+	if err := w.opts.GitHub.DownloadTarball(ctx, payload.Owner, payload.Repo, payload.HeadSHA, token, tarball); err != nil {
+		tarball.Close()
+		return fmt.Errorf("download head tarball: %w", err)
+	}
+	if err := tarball.Close(); err != nil {
+		return fmt.Errorf("close tarball: %w", err)
+	}
+	archive, err := os.Open(tarballPath)
+	if err != nil {
+		return fmt.Errorf("open tarball: %w", err)
+	}
+	extractErr := fetch.ExtractTarGz(archive, workspace, fetch.DefaultLimits)
+	archive.Close()
+	if extractErr != nil {
+		return fmt.Errorf("extract head tarball: %w", extractErr)
+	}
+
+	secretResult, secretErr := w.opts.Secrets.Scan(ctx, scanner.Request{
+		RepoPath:     workspace,
+		BaseRevision: payload.BaseSHA,
+		HeadRevision: payload.HeadSHA,
+		Diff:         diff,
+		ConfigPath:   w.opts.BetterleaksConfig,
+		HMACKey:      w.cfg.SecretHMACKey,
+	})
+	if secretErr != nil {
+		scanStatus, scanOutcome, scanErr = "failed", "error", secretErr.Error()
+		_ = w.finishCheck(ctx, log, payload, token, checkID, "neutral", "Secrets scan failed", secretErr.Error(), nil)
+		return fmt.Errorf("secrets scan: %w", secretErr)
+	}
+
+	secretCount := 0
+	maxSeverityFound := ""
+	for _, finding := range secretResult.Findings {
+		maxSeverityFound = higherSeverity(maxSeverityFound, finding.Severity)
+		evidence, _ := json.Marshal(finding.Evidence)
+		_, err := w.st.UpsertFinding(ctx, payload.OrganizationID, payload.RepositoryID, scanRunID, payload.HeadSHA, store.FindingRecord{
+			Engine:      "betterleaks",
+			Fingerprint: finding.Fingerprint,
+			Title:       finding.Title,
+			Description: finding.Message,
+			Severity:    finding.Severity,
+			Confidence:  finding.Confidence,
+			Path:        finding.Path,
+			StartLine:   finding.StartLine,
+			EndLine:     finding.EndLine,
+			Evidence:    evidence,
+		})
+		if err != nil {
+			return fmt.Errorf("store secret finding: %w", err)
+		}
+		secretCount++
+	}
+
+	secretConclusion := "success"
+	secretSummary := "No secrets findings on this revision."
+	if secretCount > 0 {
+		secretConclusion = "neutral"
+		secretSummary = fmt.Sprintf("%d secrets findings on this revision.", secretCount)
+	}
+	if secretResult.Outcome == scanner.OutcomeIncomplete || secretResult.Outcome == scanner.OutcomeTimeout || secretResult.Outcome == scanner.OutcomeError {
+		secretConclusion = "neutral"
+		secretSummary = fmt.Sprintf("Secrets scan coverage is incomplete (%s).", secretResult.Outcome)
+		scanOutcome = "incomplete"
+	}
+	if secretCount > 0 {
+		scanOutcome = "findings"
+	}
+	supply, supplyErr := w.runSupplyChain(ctx, log, payload.OrganizationID, payload.RepositoryID, scanRunID, payload.HeadSHA, workspace)
+	if supplyErr != nil {
+		log.Error("supply chain analysis failed", "error", supplyErr)
+		secretSummary += " Supply-chain analysis is incomplete."
+		scanOutcome = "incomplete"
+	} else {
+		secretSummary += fmt.Sprintf(" %d dependencies, %d advisories, %d license findings.", supply.Dependencies, supply.Advisories, supply.LicenseFindings)
+		if supply.Advisories+supply.LicenseFindings > 0 {
+			secretConclusion = "neutral"
+			scanOutcome = "findings"
+		}
+		maxSeverityFound = higherSeverity(maxSeverityFound, supply.MaxSeverity)
+	}
+	if enforce {
+		if secretConclusion == "neutral" && severityRank(maxSeverityFound) >= severityRank(severityThreshold) {
+			secretConclusion = "failure"
+		} else if secretConclusion == "neutral" {
+			secretConclusion = "success"
+		}
+		if secretResult.Outcome != scanner.OutcomeSuccess {
+			secretConclusion = "failure"
+		}
+		secretSummary += fmt.Sprintf(" Enforcement mode at %s severity or above; this check can block merges.", severityThreshold)
+	} else {
+		secretSummary += " Advisory mode; this check does not block merges."
+	}
+	if err := w.finishCheck(ctx, log, payload, token, checkID, secretConclusion, "PurplePanther Security", secretSummary, annotations(secretResult.Findings)); err != nil {
+		scanStatus, scanOutcome, scanErr = "failed", "error", err.Error()
+		return err
+	}
+
+	aiFindingCount := 0
+	if aiRuntime := w.aiRuntime(ctx, payload.OrganizationID); aiRuntime != nil {
+		guidance, guidanceErr := w.st.EffectiveReviewGuidance(ctx, payload.OrganizationID, payload.RepositoryID)
+		if guidanceErr != nil {
+			log.Warn("load review guidance failed", "error", guidanceErr)
+		}
+		aiRunID, runErr := w.st.CreateAIRun(ctx, scanRunID, aiRuntime.Provider, aiRuntime.Model, "sast-discovery+verification", "v2", "")
+		if runErr != nil {
+			log.Error("create AI run failed", "error", runErr)
+		}
+		aiResult, aiErr := aiRuntime.Analyzer.Analyze(ctx, aisast.Request{
+			RepoRoot:           workspace,
+			Revision:           payload.HeadSHA,
+			Diff:               diff,
+			ReviewFocus:        guidance.ReviewFocus,
+			ReviewInstructions: guidance.ReviewInstructions,
+			IgnoreInstructions: guidance.IgnoreInstructions,
+			IgnoredPaths:       guidance.IgnoredPaths,
+		})
+		if aiRunID != "" {
+			status := "succeeded"
+			message := ""
+			if aiErr != nil {
+				status = "failed"
+				message = aiErr.Error()
+			}
+			_ = w.st.FinishAIRun(ctx, aiRunID, status, message, aiResult.InputTokens, aiResult.OutputTokens, w.aiCost(aiResult.InputTokens, aiResult.OutputTokens))
+		}
+		aiExternalID := fmt.Sprintf("purplepanther:pr:%s:%d:%s:ai-sast", payload.Owner+"/"+payload.Repo, payload.Number, payload.HeadSHA)
+		aiCheckID, checkErr := w.opts.GitHub.EnsureCheckRun(ctx, payload.Owner, payload.Repo, token, github.CheckRunRequest{
+			Name:       w.opts.AICheckName,
+			HeadSHA:    payload.HeadSHA,
+			DetailsURL: detailsURL,
+			ExternalID: aiExternalID,
+			Status:     "in_progress",
+			StartedAt:  time.Now().UTC().Format(time.RFC3339),
+			Output: &github.CheckOutput{
+				Title:   "PurplePanther AI SAST",
+				Summary: "Analyzing the pull request revision...",
+			},
+		})
+		if checkErr != nil {
+			log.Error("ensure AI check failed", "error", checkErr)
+		} else {
+			if aiErr != nil {
+				_ = w.finishAICheck(ctx, log, payload, token, aiCheckID, "neutral", "AI SAST unavailable", aiErr.Error(), nil)
+			} else {
+				for _, finding := range aiResult.Findings {
+					evidence, _ := json.Marshal(map[string]any{
+						"evidence_digest": digest(finding.Evidence),
+						"exploitability":  finding.Exploitability,
+						"limitations":     aiResult.Limitations,
+					})
+					_, err := w.st.UpsertFinding(ctx, payload.OrganizationID, payload.RepositoryID, scanRunID, payload.HeadSHA, store.FindingRecord{
+						Engine:      "ai_sast",
+						Fingerprint: aiFingerprint(finding),
+						Title:       finding.Title,
+						Description: finding.Description,
+						Severity:    finding.Severity,
+						Confidence:  finding.Confidence,
+						CWE:         finding.CWE,
+						Path:        finding.Path,
+						StartLine:   finding.StartLine,
+						EndLine:     finding.EndLine,
+						Evidence:    evidence,
+					})
+					if err != nil {
+						log.Error("store AI finding failed", "error", err)
+						continue
+					}
+					aiFindingCount++
+				}
+				aiConclusion := "success"
+				aiSummary := "No AI SAST findings on this revision."
+				if aiFindingCount > 0 {
+					aiConclusion = "neutral"
+					aiSummary = fmt.Sprintf("%d AI SAST findings on this revision. Advisory mode; verify evidence before action.", aiFindingCount)
+					scanOutcome = "findings"
+				}
+				_ = w.finishAICheck(ctx, log, payload, token, aiCheckID, aiConclusion, "PurplePanther AI SAST", aiSummary, aiAnnotations(aiResult.Findings))
+			}
+		}
+	}
+
+	w.sendNotification(ctx, log, notify.Event{
+		Type:       "pull_request_scan",
+		Repository: payload.Owner + "/" + payload.Repo,
+		Revision:   payload.HeadSHA,
+		ScanRunID:  scanRunID,
+		URL:        strings.TrimRight(w.opts.PublicURL, "/") + "/#findings",
+		Findings:   secretCount + supply.Advisories + supply.LicenseFindings + aiFindingCount,
+		Summary:    fmt.Sprintf("PR #%d scanned: %d secret, %d dependency, %d license, %d AI findings.", payload.Number, secretCount, supply.Advisories, supply.LicenseFindings, aiFindingCount),
+	})
+	return nil
+}
+
+type supplySummary struct {
+	Dependencies    int
+	Advisories      int
+	LicenseFindings int
+	SBOMs           int
+	MaxSeverity     string
+}
+
+func (w *worker) runSupplyChain(ctx context.Context, log *slog.Logger, organizationID, repositoryID, scanRunID, revision, workspace string) (supplySummary, error) {
+	inventory, err := sca.Analyze(workspace)
+	if err != nil {
+		return supplySummary{}, err
+	}
+	advisories, err := sca.LoadAdvisories()
+	if err != nil {
+		return supplySummary{}, err
+	}
+	matches := sca.Match(inventory, advisories)
+	licensePolicy := licensepolicy.DefaultPolicy()
+	if settings, settingsErr := w.st.GetRepositorySettings(ctx, repositoryID); settingsErr == nil && len(settings.DeniedLicenses) > 0 {
+		licensePolicy.Deny = settings.DeniedLicenses
+	}
+	licenseFindings := licensepolicy.Evaluate(inventory, licensePolicy)
+	maxSeverity := ""
+	for _, match := range matches {
+		maxSeverity = higherSeverity(maxSeverity, match.Advisory.Severity)
+	}
+	for _, finding := range licenseFindings {
+		maxSeverity = higherSeverity(maxSeverity, finding.Severity)
+	}
+
+	coverage, _ := json.Marshal(map[string]any{
+		"files":       inventory.Files,
+		"limitations": inventory.Limitations,
+	})
+	snapshotID, err := w.st.CreateDependencySnapshot(ctx, organizationID, repositoryID, scanRunID, revision, coverage)
+	if err != nil {
+		return supplySummary{}, err
+	}
+
+	packageIDs := map[string]string{}
+	for _, pkg := range inventory.Packages {
+		packageID, err := w.st.UpsertPackage(ctx, store.PackageRecord{
+			Ecosystem:  pkg.Ecosystem,
+			Name:       pkg.Name,
+			Version:    pkg.Version,
+			PURL:       pkg.PURL,
+			Scope:      pkg.Scope,
+			SourceFile: pkg.SourceFile,
+			Direct:     pkg.Direct,
+		})
+		if err != nil {
+			return supplySummary{}, err
+		}
+		packageIDs[pkg.Ecosystem+"|"+pkg.Name+"|"+pkg.Version] = packageID
+		if err := w.st.AddSnapshotPackage(ctx, snapshotID, packageID, pkg.Scope, pkg.SourceFile, pkg.Direct); err != nil {
+			return supplySummary{}, err
+		}
+	}
+
+	for _, match := range matches {
+		packageID := packageIDs[match.Package.Ecosystem+"|"+match.Package.Name+"|"+match.Package.Version]
+		if packageID == "" {
+			continue
+		}
+		if err := w.st.UpsertAdvisory(ctx, match.Advisory.ID, match.Advisory.Title, match.Advisory.Summary, match.Advisory.Severity, match.Advisory.Affected, match.Advisory.FixedVersion, match.Advisory.Aliases); err != nil {
+			return supplySummary{}, err
+		}
+		evidence, _ := json.Marshal(map[string]any{
+			"advisory_id":   match.Advisory.ID,
+			"fixed_version": match.Advisory.FixedVersion,
+			"aliases":       match.Advisory.Aliases,
+			"package":       match.Package.PURL,
+		})
+		if err := w.st.InsertAdvisoryMatch(ctx, snapshotID, packageID, match.Advisory.ID, "fixture-v1", evidence); err != nil {
+			return supplySummary{}, err
+		}
+		_, err := w.st.UpsertFinding(ctx, organizationID, repositoryID, scanRunID, revision, store.FindingRecord{
+			Engine:      "sca",
+			Fingerprint: "sca:" + match.Advisory.ID + ":" + match.Package.PURL,
+			Title:       match.Advisory.Title,
+			Description: match.Advisory.Summary,
+			Severity:    match.Advisory.Severity,
+			Path:        match.Package.SourceFile,
+			StartLine:   1,
+			EndLine:     1,
+			Evidence:    evidence,
+		})
+		if err != nil {
+			return supplySummary{}, err
+		}
+	}
+
+	for _, finding := range licenseFindings {
+		packageID := packageIDs[finding.Package.Ecosystem+"|"+finding.Package.Name+"|"+finding.Package.Version]
+		if packageID == "" {
+			continue
+		}
+		evidence, _ := json.Marshal(map[string]any{
+			"license": finding.License,
+			"reason":  finding.Reason,
+		})
+		provenance := "declared"
+		if finding.License == "" {
+			provenance = "missing"
+		}
+		if err := w.st.InsertLicenseFinding(ctx, snapshotID, packageID, finding.License, finding.License, finding.Status, provenance, evidence); err != nil {
+			return supplySummary{}, err
+		}
+		_, err := w.st.UpsertFinding(ctx, organizationID, repositoryID, scanRunID, revision, store.FindingRecord{
+			Engine:      "license",
+			Fingerprint: "license:" + finding.Package.PURL + ":" + finding.Status,
+			Title:       "License policy: " + finding.Status,
+			Description: finding.Reason,
+			Severity:    finding.Severity,
+			Path:        finding.Package.SourceFile,
+			StartLine:   1,
+			EndLine:     1,
+			Evidence:    evidence,
+		})
+		if err != nil {
+			return supplySummary{}, err
+		}
+	}
+
+	cdx, err := sbom.CycloneDX(inventory, revision)
+	if err != nil {
+		return supplySummary{}, err
+	}
+	spdx, err := sbom.SPDX(inventory, revision)
+	if err != nil {
+		return supplySummary{}, err
+	}
+	sboms := 0
+	for _, artifact := range []struct {
+		format  string
+		spec    string
+		content []byte
+	}{
+		{sbom.CycloneDXJSON, "1.6", cdx},
+		{sbom.SPDXJSON, "2.3", spdx},
+	} {
+		digest := sha256.Sum256(artifact.content)
+		if _, err := w.st.StoreSBOM(ctx, organizationID, repositoryID, scanRunID, artifact.format, artifact.spec, hex.EncodeToString(digest[:]), int64(len(artifact.content)), artifact.content); err != nil {
+			return supplySummary{}, err
+		}
+		sboms++
+	}
+
+	log.Info("supply chain analysis complete",
+		"dependencies", len(inventory.Packages),
+		"advisories", len(matches),
+		"license_findings", len(licenseFindings),
+		"sboms", sboms,
+	)
+	return supplySummary{
+		Dependencies:    len(inventory.Packages),
+		Advisories:      len(matches),
+		LicenseFindings: len(licenseFindings),
+		SBOMs:           sboms,
+		MaxSeverity:     maxSeverity,
+	}, nil
+}
+
+func (w *worker) runDemo(ctx context.Context, log *slog.Logger, job *store.Job) error {
+	if w.opts.Secrets == nil {
+		return errors.New("deterministic secrets scanner is not configured")
+	}
+	var payload jobs.ScanDemo
+	if err := json.Unmarshal(job.Payload, &payload); err != nil {
+		return fmt.Errorf("decode demo payload: %w", err)
+	}
+	root, err := filepath.Abs(w.opts.DemoRoot)
+	if err != nil {
+		return err
+	}
+	target, err := filepath.Abs(payload.Path)
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(root, target)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("demo path is outside the configured demo root")
+	}
+	if info, err := os.Stat(target); err != nil || !info.IsDir() {
+		return fmt.Errorf("demo path is not a directory")
+	}
+
+	scanRunID, err := w.st.CreateScanRun(ctx, payload.OrganizationID, payload.RepositoryID, "demo", "", payload.Revision)
+	if err != nil {
+		return err
+	}
+	scanStatus, scanOutcome, scanErr := "succeeded", "clean", ""
+	defer func() {
+		if updateErr := w.st.UpdateScanRun(context.WithoutCancel(ctx), scanRunID, scanStatus, scanOutcome, []byte(`{}`), scanErr); updateErr != nil {
+			log.Error("update demo scan run failed", "error", updateErr)
+		}
+	}()
+
+	secretResult, secretErr := w.opts.Secrets.Scan(ctx, scanner.Request{RepoPath: target, HMACKey: w.cfg.SecretHMACKey})
+	if secretErr != nil {
+		scanStatus, scanOutcome, scanErr = "failed", "error", secretErr.Error()
+		return secretErr
+	}
+	secretCount := 0
+	for _, finding := range secretResult.Findings {
+		evidence, _ := json.Marshal(finding.Evidence)
+		if _, err := w.st.UpsertFinding(ctx, payload.OrganizationID, payload.RepositoryID, scanRunID, payload.Revision, store.FindingRecord{
+			Engine:      "betterleaks",
+			Fingerprint: finding.Fingerprint,
+			Title:       finding.Title,
+			Description: finding.Message,
+			Severity:    finding.Severity,
+			Confidence:  finding.Confidence,
+			Path:        finding.Path,
+			StartLine:   finding.StartLine,
+			EndLine:     finding.EndLine,
+			Evidence:    evidence,
+		}); err != nil {
+			return err
+		}
+		secretCount++
+	}
+	if secretCount > 0 {
+		scanOutcome = "findings"
+	}
+	aiFindingCount := 0
+
+	// A demo without a model still exercises the AI display path with a
+	// clearly marked mock finding so the walkthrough is complete.
+	if aiRuntime := w.aiRuntime(ctx, payload.OrganizationID); aiRuntime != nil {
+		guidance, guidanceErr := w.st.EffectiveReviewGuidance(ctx, payload.OrganizationID, payload.RepositoryID)
+		if guidanceErr != nil {
+			log.Warn("load demo review guidance failed", "error", guidanceErr)
+		}
+		aiRunID, runErr := w.st.CreateAIRun(ctx, scanRunID, aiRuntime.Provider, aiRuntime.Model, "sast-discovery+verification", "v2", "")
+		if runErr != nil {
+			log.Error("create demo AI run failed", "error", runErr)
+		}
+		aiResult, aiErr := aiRuntime.Analyzer.Analyze(ctx, aisast.Request{
+			RepoRoot:           target,
+			Revision:           payload.Revision,
+			ReviewFocus:        guidance.ReviewFocus,
+			ReviewInstructions: guidance.ReviewInstructions,
+			IgnoreInstructions: guidance.IgnoreInstructions,
+			IgnoredPaths:       guidance.IgnoredPaths,
+		})
+		if aiRunID != "" {
+			status := "succeeded"
+			message := ""
+			if aiErr != nil {
+				status = "failed"
+				message = aiErr.Error()
+			}
+			_ = w.st.FinishAIRun(ctx, aiRunID, status, message, aiResult.InputTokens, aiResult.OutputTokens, w.aiCost(aiResult.InputTokens, aiResult.OutputTokens))
+		}
+		if aiErr != nil {
+			log.Warn("demo AI analysis unavailable", "error", aiErr)
+		} else {
+			for _, finding := range aiResult.Findings {
+				evidence, _ := json.Marshal(map[string]any{
+					"evidence_digest": digest(finding.Evidence),
+					"exploitability":  finding.Exploitability,
+					"limitations":     aiResult.Limitations,
+				})
+				if _, err := w.st.UpsertFinding(ctx, payload.OrganizationID, payload.RepositoryID, scanRunID, payload.Revision, store.FindingRecord{
+					Engine:      "ai_sast",
+					Fingerprint: aiFingerprint(finding),
+					Title:       finding.Title,
+					Description: finding.Description,
+					Severity:    finding.Severity,
+					Confidence:  finding.Confidence,
+					CWE:         finding.CWE,
+					Path:        finding.Path,
+					StartLine:   finding.StartLine,
+					EndLine:     finding.EndLine,
+					Evidence:    evidence,
+				}); err != nil {
+					return err
+				}
+				aiFindingCount++
+				scanOutcome = "findings"
+			}
+		}
+	} else {
+		guidance, guidanceErr := w.st.EffectiveReviewGuidance(ctx, payload.OrganizationID, payload.RepositoryID)
+		if guidanceErr != nil {
+			log.Warn("load demo review guidance failed", "error", guidanceErr)
+		}
+		mock := aisast.NewAnalyzer(&aisast.MockProvider{Response: `{"findings":[{"title":"SQL injection in demo handler","description":"The id query parameter is interpolated into a SQL statement.","cwe":"CWE-89","severity":"high","confidence":0.9,"path":"main.go","start_line":11,"end_line":12,"evidence":"demo fixture","exploitability":"An unauthenticated request controls id.","remediation":"Use a parameterized query."}],"limitations":["demo mock AI SAST finding; configure a model for a real evaluation"]}`}, aisast.ProviderConfig{Name: "demo", Model: "mock"})
+		aiRunID, runErr := w.st.CreateAIRun(ctx, scanRunID, "demo", "mock", "sast-discovery", "v2", "")
+		if runErr != nil {
+			log.Error("create mock AI run failed", "error", runErr)
+		}
+		if result, err := mock.Analyze(ctx, aisast.Request{
+			RepoRoot:           target,
+			Revision:           payload.Revision,
+			ReviewFocus:        guidance.ReviewFocus,
+			ReviewInstructions: guidance.ReviewInstructions,
+			IgnoreInstructions: guidance.IgnoreInstructions,
+			IgnoredPaths:       guidance.IgnoredPaths,
+		}); err == nil {
+			if aiRunID != "" {
+				_ = w.st.FinishAIRun(ctx, aiRunID, "succeeded", "", result.InputTokens, result.OutputTokens, 0)
+			}
+			for _, finding := range result.Findings {
+				evidence, _ := json.Marshal(map[string]any{"demo": true, "limitations": result.Limitations})
+				if _, err := w.st.UpsertFinding(ctx, payload.OrganizationID, payload.RepositoryID, scanRunID, payload.Revision, store.FindingRecord{
+					Engine:      "ai_sast",
+					Fingerprint: aiFingerprint(finding),
+					Title:       finding.Title,
+					Description: finding.Description,
+					Severity:    finding.Severity,
+					Confidence:  finding.Confidence,
+					CWE:         finding.CWE,
+					Path:        finding.Path,
+					StartLine:   finding.StartLine,
+					EndLine:     finding.EndLine,
+					Evidence:    evidence,
+				}); err != nil {
+					return err
+				}
+				aiFindingCount++
+				scanOutcome = "findings"
+			}
+		} else if aiRunID != "" {
+			_ = w.st.FinishAIRun(ctx, aiRunID, "failed", err.Error(), 0, 0, 0)
+		}
+	}
+
+	supply, supplyErr := w.runSupplyChain(ctx, log, payload.OrganizationID, payload.RepositoryID, scanRunID, payload.Revision, target)
+	if supplyErr != nil {
+		log.Error("demo supply chain analysis failed", "error", supplyErr)
+		scanOutcome = "incomplete"
+	}
+	if scanOutcome != "incomplete" {
+		if count, err := w.st.ReconcileFindings(ctx, payload.RepositoryID, scanRunID, []string{"betterleaks", "sca", "license"}); err != nil {
+			log.Error("reconcile demo findings failed", "error", err)
+		} else if count > 0 {
+			log.Info("marked unobserved deterministic findings remediated", "count", count)
+		}
+	}
+	log.Info("demo scan complete", "secrets", secretCount, "dependencies", supply.Dependencies, "advisories", supply.Advisories, "licenses", supply.LicenseFindings, "sboms", supply.SBOMs)
+	w.sendNotification(ctx, log, notify.Event{
+		Type:       "demo_scan",
+		Repository: "demo/purplepanther",
+		Revision:   payload.Revision,
+		ScanRunID:  scanRunID,
+		URL:        strings.TrimRight(w.opts.PublicURL, "/") + "/#findings",
+		Findings:   secretCount + supply.Advisories + supply.LicenseFindings + aiFindingCount,
+		Summary:    fmt.Sprintf("Demo scan: %d secret, %d dependency, %d license, %d AI findings.", secretCount, supply.Advisories, supply.LicenseFindings, aiFindingCount),
+	})
+	return nil
+}
+
+func (w *worker) finishCheck(ctx context.Context, log *slog.Logger, payload jobs.ScanPullRequest, token string, checkID int64, conclusion, title, summary string, annotations []github.Annotation) error {
+	if len(annotations) > 50 {
+		annotations = annotations[:50]
+	}
+	err := w.opts.GitHub.UpdateCheckRun(ctx, payload.Owner, payload.Repo, checkID, token, github.CheckRunRequest{
+		Conclusion:  conclusion,
+		CompletedAt: time.Now().UTC().Format(time.RFC3339),
+		Output: &github.CheckOutput{
+			Title:       title,
+			Summary:     summary,
+			Annotations: annotations,
+		},
+	})
+	if err != nil {
+		log.Error("update security check failed", "error", err)
+		return fmt.Errorf("update security check: %w", err)
+	}
+	return nil
+}
+
+func (w *worker) finishAICheck(ctx context.Context, log *slog.Logger, payload jobs.ScanPullRequest, token string, checkID int64, conclusion, title, summary string, annotations []github.Annotation) error {
+	if len(annotations) > 50 {
+		annotations = annotations[:50]
+	}
+	err := w.opts.GitHub.UpdateCheckRun(ctx, payload.Owner, payload.Repo, checkID, token, github.CheckRunRequest{
+		Conclusion:  conclusion,
+		CompletedAt: time.Now().UTC().Format(time.RFC3339),
+		Output: &github.CheckOutput{
+			Title:       title,
+			Summary:     summary,
+			Annotations: annotations,
+		},
+	})
+	if err != nil {
+		log.Error("update AI check failed", "error", err)
+		return fmt.Errorf("update AI check: %w", err)
+	}
+	return nil
+}
+
+func annotations(findings []scanner.Finding) []github.Annotation {
+	out := make([]github.Annotation, 0, len(findings))
+	for _, finding := range findings {
+		if finding.Path == "" || finding.StartLine <= 0 {
+			continue
+		}
+		title := finding.Title
+		if title == "" {
+			title = finding.RuleID
+		}
+		out = append(out, github.Annotation{
+			Path:            finding.Path,
+			StartLine:       finding.StartLine,
+			EndLine:         max(finding.StartLine, finding.EndLine),
+			AnnotationLevel: "warning",
+			Message:         title,
+			Title:           "PurplePanther Security",
+		})
+	}
+	return out
+}
+
+func aiAnnotations(findings []aisast.Finding) []github.Annotation {
+	out := make([]github.Annotation, 0, len(findings))
+	for _, finding := range findings {
+		if finding.Path == "" || finding.StartLine <= 0 {
+			continue
+		}
+		out = append(out, github.Annotation{
+			Path:            finding.Path,
+			StartLine:       finding.StartLine,
+			EndLine:         max(finding.StartLine, finding.EndLine),
+			AnnotationLevel: "warning",
+			Message:         finding.Title,
+			Title:           "PurplePanther AI SAST",
+		})
+	}
+	return out
+}
+
+func aiFingerprint(finding aisast.Finding) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%d|%s", finding.Path, finding.CWE, finding.StartLine, finding.Title)))
+	return "ai_sast:" + hex.EncodeToString(sum[:16])
+}
+
+func digest(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
+func higherSeverity(current, candidate string) string {
+	if severityRank(candidate) > severityRank(current) {
+		return candidate
+	}
+	return current
+}
+
+func severityRank(value string) int {
+	switch value {
+	case "critical":
+		return 4
+	case "high":
+		return 3
+	case "medium":
+		return 2
+	case "low":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func (w *worker) sendNotification(ctx context.Context, log *slog.Logger, event notify.Event) {
+	if w.opts.Notifier == nil || !w.opts.Notifier.Configured() {
+		return
+	}
+	if err := w.opts.Notifier.Send(ctx, event); err != nil {
+		log.Warn("notification delivery failed", "error", err)
+	}
+}
+
+type aiRuntime struct {
+	Analyzer *aisast.Analyzer
+	Provider string
+	Model    string
+}
+
+func (w *worker) aiRuntime(ctx context.Context, organizationID string) *aiRuntime {
+	if w.st != nil && organizationID != "" {
+		settings, err := w.st.GetModelSettings(ctx, organizationID)
+		if err != nil {
+			w.log.Warn("load model settings failed", "error", err)
+		} else if settings.Enabled && settings.BaseURL != "" && settings.Model != "" {
+			providerID := aisast.NormalizeProvider(settings.Provider)
+			key := ""
+			if settings.APIKeyCiphertext != "" {
+				if w.opts.SecretBox == nil {
+					w.log.Error("model API key is configured but no encryption box is available")
+					return nil
+				}
+				key, err = w.opts.SecretBox.Decrypt(settings.APIKeyCiphertext)
+				if err != nil {
+					w.log.Error("decrypt model API key failed", "error", err)
+					return nil
+				}
+			}
+			provider, err := aisast.NewProvider(providerID, settings.BaseURL, key, settings.Model, w.cfg.AITimeout)
+			if err != nil {
+				w.log.Error("create model provider failed", "error", err, "provider", providerID)
+				return nil
+			}
+			analyzer := aisast.NewAnalyzer(provider, aisast.ProviderConfig{Name: providerID, Model: settings.Model})
+			analyzer.Tools = true
+			analyzer.Verify = true
+			return &aiRuntime{Analyzer: analyzer, Provider: providerID, Model: settings.Model}
+		}
+	}
+	if w.opts.AI != nil {
+		providerID := aisast.NormalizeProvider(w.cfg.AIProvider)
+		return &aiRuntime{Analyzer: w.opts.AI, Provider: providerID, Model: w.cfg.AIModel}
+	}
+	return nil
+}
+
+func (w *worker) aiCost(inputTokens, outputTokens int) float64 {
+	return float64(inputTokens)/1_000_000*w.cfg.AICostInputPer1M + float64(outputTokens)/1_000_000*w.cfg.AICostOutputPer1M
+}
+
+func max(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}

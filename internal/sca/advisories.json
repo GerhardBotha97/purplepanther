@@ -1,0 +1,56 @@
+[
+  {
+    "id": "GHSA-demo-lodash",
+    "title": "Prototype pollution in lodash",
+    "summary": "A crafted property path can mutate Object.prototype.",
+    "severity": "high",
+    "ecosystem": "npm",
+    "package": "lodash",
+    "affected": ["4.17.20"],
+    "fixed_version": "4.17.21",
+    "aliases": ["CVE-2021-23337"]
+  },
+  {
+    "id": "GHSA-demo-minimist",
+    "title": "Prototype pollution in minimist",
+    "summary": "Argument parsing can mutate Object.prototype.",
+    "severity": "critical",
+    "ecosystem": "npm",
+    "package": "minimist",
+    "affected": ["1.2.5"],
+    "fixed_version": "1.2.6",
+    "aliases": ["CVE-2021-44906"]
+  },
+  {
+    "id": "PYSEC-demo-requests",
+    "title": "Proxy-Authorization header leak in requests",
+    "summary": "A redirect can expose proxy credentials to a destination host.",
+    "severity": "medium",
+    "ecosystem": "PyPI",
+    "package": "requests",
+    "affected": ["2.25.0"],
+    "fixed_version": "2.25.1",
+    "aliases": ["CVE-2023-32681"]
+  },
+  {
+    "id": "GO-demo-text",
+    "title": "Panic in golang.org/x/text language matching",
+    "summary": "A malformed language tag can trigger a panic.",
+    "severity": "high",
+    "ecosystem": "Go",
+    "package": "golang.org/x/text",
+    "affected": ["v0.3.5"],
+    "fixed_version": "v0.3.6"
+  },
+  {
+    "id": "RUSTSEC-demo-time",
+    "title": "Segfault in time",
+    "summary": "A known unsound localtime implementation can crash the process.",
+    "severity": "medium",
+    "ecosystem": "crates.io",
+    "package": "time",
+    "affected": ["0.1.44"],
+    "fixed_version": "0.1.45",
+    "aliases": ["RUSTSEC-2020-0071"]
+  }
+]

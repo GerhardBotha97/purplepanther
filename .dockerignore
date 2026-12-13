@@ -1,0 +1,11 @@
+.git
+.purplepanther
+.env
+secrets
+demo
+bin
+coverage.out
+web/node_modules
+web/dist
+**/*.test
+.DS_Store

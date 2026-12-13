@@ -1,0 +1,630 @@
+openapi: 3.1.0
+info:
+  title: PurplePanther API
+  version: 0.1.0
+  description: |
+    Versioned HTTP API for the PurplePanther self-hosted application security
+    platform. Browser users authenticate with a session token; automation uses
+    scoped API tokens. Both use the `Authorization: Bearer` header.
+servers:
+  - url: http://localhost:8080
+security:
+  - bearerAuth: []
+tags:
+  - name: auth
+  - name: users
+  - name: tokens
+  - name: repositories
+  - name: findings
+  - name: scans
+  - name: supply-chain
+  - name: operations
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Session token (`ps_...`) or scoped API token (`pp_...`).
+  parameters:
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+    Offset:
+      name: offset
+      in: query
+      schema: { type: integer, minimum: 0, default: 0 }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      description: Replay-safe key for mutating requests, valid for 24 hours.
+      schema: { type: string, maxLength: 128 }
+  schemas:
+    Error:
+      type: object
+      properties:
+        error: { type: string }
+    Finding:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        repository_id: { type: string, format: uuid }
+        engine: { type: string }
+        title: { type: string }
+        severity:
+          type: string
+          description: Effective severity after any operator adjustment.
+        detected_severity:
+          type: string
+          description: Original detector severity.
+        severity_adjusted: { type: boolean }
+        status: { type: string }
+        cwe: { type: string }
+        confidence: { type: number }
+        path: { type: string }
+        start_line: { type: integer }
+        end_line: { type: integer }
+    FindingDetail:
+      allOf:
+        - $ref: '#/components/schemas/Finding'
+        - type: object
+          properties:
+            repository_name: { type: string }
+            description: { type: string }
+            severity_override_reason: { type: string }
+            evidence: { type: object, additionalProperties: true }
+    User:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        username: { type: string }
+        display_name: { type: string }
+        email: { type: string }
+        role: { type: string, enum: [admin, maintainer, viewer] }
+        disabled: { type: boolean }
+    RepositorySettings:
+      type: object
+      properties:
+        repository_id: { type: string, format: uuid }
+        enforcement: { type: boolean }
+        severity_threshold: { type: string, enum: [critical, high, medium, low] }
+        denied_licenses:
+          type: array
+          items: { type: string }
+    ModelSettings:
+      type: object
+      properties:
+        provider:
+          type: string
+          enum: [openai, anthropic, openrouter, ollama, opencode, google, deepseek, groq, mistral, xai, together, lmstudio, vllm, custom]
+        enabled: { type: boolean }
+        base_url: { type: string }
+        model: { type: string }
+        api_key_set: { type: boolean }
+        api_key_last4: { type: string }
+        updated_by: { type: string }
+        updated_at: { type: string, format: date-time }
+    ReviewGuidance:
+      type: object
+      properties:
+        review_focus:
+          type: string
+          description: Empty means inherit for repository guidance; organization guidance defaults to security.
+          enum: ["", security, quality, custom]
+        review_instructions: { type: string, maxLength: 12000 }
+        ignore_instructions: { type: string, maxLength: 12000 }
+        ignored_paths:
+          type: array
+          maxItems: 100
+          items: { type: string, maxLength: 200 }
+        updated_by: { type: string }
+        updated_at: { type: string, format: date-time }
+    ReviewGuidanceResponse:
+      type: object
+      properties:
+        organization: { $ref: '#/components/schemas/ReviewGuidance' }
+        repository: { $ref: '#/components/schemas/ReviewGuidance' }
+        effective: { $ref: '#/components/schemas/ReviewGuidance' }
+paths:
+  /healthz:
+    get:
+      security: []
+      responses:
+        '200': { description: Process health }
+  /readyz:
+    get:
+      security: []
+      responses:
+        '200': { description: Database ready }
+        '503': { description: Not ready }
+  /api/v1/version:
+    get:
+      security: []
+      responses:
+        '200': { description: Version metadata }
+  /api/v1/auth/login:
+    post:
+      tags: [auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string }
+      responses:
+        '200':
+          description: Session token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: { type: string }
+                  user: { $ref: '#/components/schemas/User' }
+        '401': { description: Invalid credentials }
+  /api/v1/auth/logout:
+    post:
+      tags: [auth]
+      responses:
+        '204': { description: Session revoked }
+  /api/v1/auth/me:
+    get:
+      tags: [auth]
+      responses:
+        '200':
+          description: Current principal
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string }
+                  username: { type: string }
+                  name: { type: string }
+                  role: { type: string }
+                  auth_type: { type: string }
+  /api/v1/auth/password:
+    post:
+      tags: [auth]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, new_password]
+              properties:
+                current_password: { type: string }
+                new_password: { type: string, minLength: 10 }
+      responses:
+        '204': { description: Password changed }
+        '401': { description: Current password invalid }
+  /api/v1/auth/sessions:
+    get:
+      tags: [auth]
+      responses:
+        '200': { description: Active browser sessions }
+  /api/v1/auth/sessions/{id}:
+    delete:
+      tags: [auth]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Session revoked }
+        '404': { description: Session not found }
+  /api/v1/users:
+    get:
+      tags: [users]
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200': { description: Users }
+        '403': { description: Admin role required }
+    post:
+      tags: [users]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password, role]
+              properties:
+                username: { type: string }
+                display_name: { type: string }
+                email: { type: string }
+                password: { type: string, minLength: 10 }
+                role: { type: string, enum: [admin, maintainer, viewer] }
+      responses:
+        '201': { description: User created }
+        '409': { description: Username exists }
+  /api/v1/users/{id}:
+    patch:
+      tags: [users]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                role: { type: string, enum: [admin, maintainer, viewer] }
+                password: { type: string, minLength: 10 }
+      responses:
+        '200': { description: User updated }
+        '400': { description: Invalid update or last-admin protection }
+    delete:
+      tags: [users]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '204': { description: User removed }
+        '400': { description: Cannot remove self or last administrator }
+  /api/v1/tokens:
+    get:
+      tags: [tokens]
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200': { description: Token metadata }
+    post:
+      tags: [tokens]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, role]
+              properties:
+                name: { type: string }
+                role: { type: string, enum: [admin, maintainer, viewer] }
+                repositories:
+                  type: array
+                  items: { type: string, format: uuid }
+                expires_in_hours: { type: integer }
+      responses:
+        '201': { description: Token created; plaintext returned once }
+  /api/v1/tokens/{id}:
+    delete:
+      tags: [tokens]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '204': { description: Token revoked }
+  /api/v1/review-guidance:
+    get:
+      tags: [operations]
+      description: Returns organization, repository, and effective review guidance. Viewers can read it.
+      parameters:
+        - name: repository_id
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Review guidance by scope
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReviewGuidanceResponse' }
+        '404': { description: Repository not found or out of scope }
+    put:
+      tags: [operations]
+      description: Maintainers can edit repository guidance; only administrators can edit organization guidance.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                repository_id:
+                  type: string
+                  format: uuid
+                  description: Omit or leave empty for organization guidance.
+                review_focus:
+                  type: string
+                  enum: ["", security, quality, custom]
+                review_instructions: { type: string, maxLength: 12000 }
+                ignore_instructions: { type: string, maxLength: 12000 }
+                ignored_paths:
+                  type: array
+                  maxItems: 100
+                  items: { type: string, maxLength: 200 }
+      responses:
+        '200':
+          description: Review guidance saved
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReviewGuidanceResponse' }
+        '400': { description: Validation error }
+        '403': { description: Admin role required for organization guidance }
+        '404': { description: Repository not found or out of scope }
+  /api/v1/model-settings:
+    get:
+      tags: [operations]
+      description: Admin-only. Returns model configuration without the API key.
+      responses:
+        '200':
+          description: Model settings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ModelSettings' }
+        '403': { description: Admin role required }
+    put:
+      tags: [operations]
+      description: Admin-only. Stores the provider API key encrypted at rest.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                provider:
+                  type: string
+                  enum: [openai, anthropic, openrouter, ollama, opencode, google, deepseek, groq, mistral, xai, together, lmstudio, vllm, custom]
+                enabled: { type: boolean }
+                base_url: { type: string }
+                model: { type: string }
+                api_key:
+                  type: string
+                  description: Plaintext key; encrypted before storage. Leave empty to keep the current key when the provider is unchanged.
+                clear_api_key: { type: boolean }
+      responses:
+        '200': { description: Model settings saved }
+        '400': { description: Invalid URL or missing fields }
+        '503': { description: Secret encryption unavailable }
+  /api/v1/model-settings/models:
+    post:
+      tags: [operations]
+      description: Admin-only. Lists models from the selected provider, using the supplied key or the stored key when the provider is unchanged.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [provider, base_url]
+              properties:
+                provider:
+                  type: string
+                  enum: [openai, anthropic, openrouter, ollama, opencode, google, deepseek, groq, mistral, xai, together, lmstudio, vllm, custom]
+                base_url: { type: string }
+                api_key:
+                  type: string
+                  description: Optional when a key is already stored for this provider.
+      responses:
+        '200':
+          description: Provider model catalog
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  provider: { type: string }
+                  protocol: { type: string, enum: [openai, anthropic] }
+                  models:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+        '400': { description: Missing key or invalid URL }
+        '502': { description: Provider model list failed }
+  /api/v1/overview:
+    get:
+      tags: [operations]
+      responses:
+        '200': { description: Repository, finding, and queue counts }
+  /api/v1/repositories:
+    get:
+      tags: [repositories]
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200': { description: Repositories }
+  /api/v1/repositories/{id}:
+    get:
+      tags: [repositories]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Repository detail with counts }
+  /api/v1/repositories/{id}/settings:
+    get:
+      tags: [repositories]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Repository policy
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RepositorySettings' }
+    put:
+      tags: [repositories]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RepositorySettings' }
+      responses:
+        '200': { description: Policy saved }
+  /api/v1/findings:
+    get:
+      tags: [findings]
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200': { description: Findings }
+  /api/v1/findings/{id}:
+    get:
+      tags: [findings]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Finding evidence
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FindingDetail' }
+    patch:
+      tags: [findings]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status:
+                  type: string
+                  enum: [open, in_review, confirmed, false_positive, risk_accepted, suppressed, remediated, reopened]
+                severity:
+                  type: string
+                  description: Effective severity, or `detected` to clear an override.
+                  enum: [critical, high, medium, low, informational, unknown, detected]
+                severity_reason:
+                  type: string
+                  description: Required when setting a severity override.
+                reason: { type: string }
+                expires_at: { type: string, format: date-time }
+      responses:
+        '200': { description: Finding updated }
+        '400': { description: Invalid transition or exception fields }
+  /api/v1/findings/bulk:
+    patch:
+      tags: [findings]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids, status]
+              properties:
+                ids:
+                  type: array
+                  maxItems: 100
+                  items: { type: string, format: uuid }
+                status: { type: string }
+                reason: { type: string }
+                expires_at: { type: string, format: date-time }
+      responses:
+        '200': { description: Bulk update result }
+  /api/v1/scan-runs:
+    get:
+      tags: [scans]
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200': { description: Scan runs }
+  /api/v1/jobs:
+    get:
+      tags: [operations]
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200': { description: Jobs }
+  /api/v1/ai-runs:
+    get:
+      tags: [operations]
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200': { description: Model usage and cost records }
+  /api/v1/dependencies:
+    get:
+      tags: [supply-chain]
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200': { description: Dependency inventory }
+  /api/v1/sboms:
+    get:
+      tags: [supply-chain]
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200': { description: SBOM metadata }
+  /api/v1/sboms/{id}:
+    get:
+      tags: [supply-chain]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: SBOM JSON }
+        '404': { description: Not found or out of scope }
+  /api/v1/licenses:
+    get:
+      tags: [supply-chain]
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200': { description: License policy observations }
+  /api/v1/audit-events:
+    get:
+      tags: [operations]
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200': { description: Audit events }
+  /api/v1/audit-events/export:
+    get:
+      tags: [operations]
+      responses:
+        '200': { description: Audit events as CSV }
+  /api/v1/maintenance/retention:
+    post:
+      tags: [operations]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200': { description: Retention statistics }
+  /api/v1/webhooks/github:
+    post:
+      tags: [operations]
+      security: []
+      description: Signed GitHub App webhook. Requires X-Hub-Signature-256.
+      responses:
+        '202': { description: Accepted or duplicate }
+        '401': { description: Invalid signature }

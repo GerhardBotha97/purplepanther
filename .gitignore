@@ -1,0 +1,9 @@
+.env
+.DS_Store
+.purplepanther/
+secrets/
+bin/
+coverage.out
+*.test
+web/node_modules/
+web/dist/

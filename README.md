@@ -1,0 +1,125 @@
+# PurplePanther
+
+PurplePanther is an open-source, self-hosted code review and application security
+platform. It combines AI-based static application security testing (SAST), AI
+code review, software composition analysis (SCA), secrets detection, SBOM
+generation, and license policy in one review and findings workflow.
+
+## v1 architecture
+
+- **Deterministic analysis:** Betterleaks for secrets, built-in inventory
+  parsers with a fixture advisory snapshot for SCA, internally generated
+  CycloneDX/SPDX SBOMs, and PurplePanther license policy. These features work
+  without LLM credentials.
+- **AI SAST:** an operator-authorized model analyzes the pull request diff and
+  repository context through read-only tools. Findings are evidence-backed,
+  confidence-scored, verified, and advisory by default. OpenAI-compatible
+  providers (OpenAI, OpenRouter, Ollama, OpenCode Zen, Google, and others) and
+  native Anthropic Messages are supported. The endpoint, provider, and
+  encrypted API key are managed in **Settings**.
+- **Enforcement:** deterministic security checks can become required checks.
+  AI SAST blocking is opt-in only after an organization accepts the evaluation
+  results.
+
+The authoritative product plan is [plan.md](./plan.md). Architecture and trust
+boundaries are in [docs/architecture.md](./docs/architecture.md), the AI SAST
+harness is documented in [docs/ai-sast.md](./docs/ai-sast.md), GitHub App
+setup is in [docs/github-app.md](./docs/github-app.md), authentication and RBAC
+are in [docs/authorization.md](./docs/authorization.md), notifications are in
+[docs/notifications.md](./docs/notifications.md), review guidance is in
+[docs/review-guidance.md](./docs/review-guidance.md), accessibility and browser
+support are in [docs/accessibility.md](./docs/accessibility.md), the
+local walkthrough is in [docs/walkthrough.md](./docs/walkthrough.md), and the
+current build status is in [docs/status.md](./docs/status.md).
+
+## Repository layout
+
+```text
+cmd/purplepanther/          server, worker, migrations, and CLI
+internal/api/        HTTP API and console hosting
+internal/aisast/     AI SAST provider, context, validation, and evaluation
+internal/scanner/    deterministic scanner contracts and adapters
+internal/store/      PostgreSQL access and migration runner
+internal/worker/     PostgreSQL-backed job worker
+migrations/          embedded SQL migrations
+web/                 React and TypeScript console
+deploy/compose/      Docker Compose deployment assets
+eval/ai-sast/        versioned AI SAST evaluation corpus
+```
+
+## API
+
+The versioned HTTP API is documented in
+[`/api/v1/openapi.yaml`](http://localhost:8080/api/v1/openapi.yaml). Mutating
+requests accept an `Idempotency-Key` header. List endpoints support `limit` and
+`offset`; authenticated requests are rate-limited per principal.
+
+## Local development
+
+Requirements: Go 1.27, Node 24, Docker with Compose v2, and PostgreSQL 17
+(or the Compose stack).
+
+```sh
+cp .env.example .env
+# Set PURPLEPANTHER_ENCRYPTION_KEY to the output of: openssl rand -base64 32
+docker compose up --build
+```
+
+The console is served at <http://localhost:8080>. Only the reverse proxy is
+published; PostgreSQL and the worker stay on the internal network.
+
+For backend-only development:
+
+```sh
+go mod download
+go test ./...
+go run ./cmd/purplepanther migrate
+go run ./cmd/purplepanther serve
+```
+
+For the console:
+
+```sh
+cd web
+npm install
+npm run dev
+```
+
+Run the AI SAST harness without a model:
+
+```sh
+go run ./cmd/purplepanther eval-ai-sast \
+  --provider mock \
+  --mock-response-file eval/ai-sast/mock-response.json \
+  --corpus eval/ai-sast/corpus.json
+```
+
+## Walkthrough
+
+The repository ships a synthetic demo fixture with a SQL injection, a secret
+canary, vulnerable dependencies, an AGPL package, and multiple ecosystems.
+
+```sh
+docker compose up --build
+curl -X POST http://localhost:8080/api/v1/dev/demo-scan
+```
+
+Open <http://localhost:8080> and sign in with one of the demo accounts:
+
+| Username | Password | Role |
+| --- | --- | --- |
+| `admin` | `purplepanther` | Admin |
+| `maintainer` | `maintainer-password` | Maintainer |
+| `viewer` | `viewer-password` | Viewer |
+
+Change these passwords before exposing the deployment. The demo AI finding is
+clearly marked as a mock; configure a model for a real evaluation. See
+[demo/README.md](./demo/README.md).
+
+## Status
+
+The repository now has a working end-to-end demo: GitHub PR intake, Betterleaks,
+AI SAST, dependency inventory, advisory matching, SBOM generation, license
+policy, API-token RBAC, and a Compose deployment. OIDC sessions, PR baseline
+attribution, advisory synchronization, and production hardening remain. The
+application license is still to be chosen.

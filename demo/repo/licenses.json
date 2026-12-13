@@ -1,0 +1,7 @@
+{
+  "packages": {
+    "lodash@4.17.20": "MIT",
+    "minimist@1.2.5": "MIT",
+    "requests@2.25.0": "Apache-2.0"
+  }
+}

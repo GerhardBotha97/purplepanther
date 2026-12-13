@@ -1,0 +1,20 @@
+{
+  "findings": [
+    {
+      "title": "SQL injection in user lookup",
+      "description": "The id query parameter is interpolated directly into a SQL statement and reaches db.Query.",
+      "cwe": "CWE-89",
+      "severity": "high",
+      "confidence": 0.9,
+      "path": "main.go",
+      "start_line": 11,
+      "end_line": 12,
+      "evidence": "r.URL.Query().Get(\"id\") flows into fmt.Sprintf and then db.Query.",
+      "exploitability": "An unauthenticated HTTP client can control the id query parameter.",
+      "remediation": "Use a parameterized query and pass id as an argument."
+    }
+  ],
+  "limitations": [
+    "Mock provider response for harness verification; this is not a model evaluation."
+  ]
+}

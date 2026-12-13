@@ -1,0 +1,258 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// FindingRecord is the normalized finding input for an upsert.
+type FindingRecord struct {
+	Engine      string
+	Fingerprint string
+	Title       string
+	Description string
+	Severity    string
+	Confidence  float64
+	CWE         string
+	Path        string
+	StartLine   int
+	EndLine     int
+	Evidence    []byte
+}
+
+// ScanRun is a scan execution summary.
+type ScanRun struct {
+	ID           string     `json:"id"`
+	RepositoryID string     `json:"repository_id"`
+	Kind         string     `json:"kind"`
+	Status       string     `json:"status"`
+	Outcome      string     `json:"outcome,omitempty"`
+	BaseRevision string     `json:"base_revision,omitempty"`
+	HeadRevision string     `json:"head_revision,omitempty"`
+	Error        string     `json:"error,omitempty"`
+	StartedAt    *time.Time `json:"started_at,omitempty"`
+	FinishedAt   *time.Time `json:"finished_at,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+}
+
+// DefaultOrganizationID returns the single organization created by migration.
+func (s *Store) DefaultOrganizationID(ctx context.Context) (string, error) {
+	var id string
+	err := s.pool.QueryRow(ctx, `SELECT id::text FROM organizations WHERE slug = 'default'`).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("default organization is missing; run migrations")
+	}
+	if err != nil {
+		return "", fmt.Errorf("read default organization: %w", err)
+	}
+	return id, nil
+}
+
+// UpsertInstallation records a GitHub App installation and returns its local ID.
+func (s *Store) UpsertInstallation(ctx context.Context, organizationID string, installationID int64, login, accountType string) (string, error) {
+	var id string
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO github_installations (organization_id, installation_id, account_login, account_type)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (installation_id) DO UPDATE
+		SET organization_id = EXCLUDED.organization_id,
+			account_login = EXCLUDED.account_login,
+			account_type = EXCLUDED.account_type,
+			updated_at = now()
+		RETURNING id::text
+	`, organizationID, installationID, login, accountType).Scan(&id)
+	if err != nil {
+		return "", fmt.Errorf("upsert installation: %w", err)
+	}
+	return id, nil
+}
+
+// UpsertRepository records a repository and returns its local ID.
+func (s *Store) UpsertRepository(ctx context.Context, organizationID, installationID string, githubID int64, owner, name, fullName, defaultBranch string, private, archived bool) (string, error) {
+	var id string
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO repositories (organization_id, installation_id, github_id, owner, name, full_name, default_branch, private, archived)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		ON CONFLICT (github_id) DO UPDATE
+		SET owner = EXCLUDED.owner,
+			name = EXCLUDED.name,
+			full_name = EXCLUDED.full_name,
+			default_branch = EXCLUDED.default_branch,
+			private = EXCLUDED.private,
+			archived = EXCLUDED.archived,
+			updated_at = now()
+		RETURNING id::text
+	`, organizationID, installationID, githubID, owner, name, fullName, defaultBranch, private, archived).Scan(&id)
+	if err != nil {
+		return "", fmt.Errorf("upsert repository: %w", err)
+	}
+	return id, nil
+}
+
+// BeginWebhookDelivery records a delivery and reports whether the handler
+// should process it. A previously failed or partially received delivery is
+// retryable; an enqueued or processed delivery is a duplicate.
+func (s *Store) BeginWebhookDelivery(ctx context.Context, deliveryID, event, action string) (bool, error) {
+	var returned string
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO webhook_deliveries (delivery_id, event, action)
+		VALUES ($1, $2, NULLIF($3, ''))
+		ON CONFLICT (delivery_id) DO UPDATE
+		SET event = EXCLUDED.event,
+			action = EXCLUDED.action,
+			status = 'received',
+			last_error = NULL
+		WHERE webhook_deliveries.status NOT IN ('enqueued', 'processed')
+		RETURNING delivery_id
+	`, deliveryID, event, action).Scan(&returned)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("begin webhook delivery: %w", err)
+	}
+	return true, nil
+}
+
+// MarkWebhookDelivery records delivery processing state.
+func (s *Store) MarkWebhookDelivery(ctx context.Context, deliveryID, status, lastError string) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE webhook_deliveries
+		SET status = $2,
+			processed_at = now(),
+			last_error = NULLIF($3, '')
+		WHERE delivery_id = $1
+	`, deliveryID, status, lastError)
+	if err != nil {
+		return fmt.Errorf("mark webhook delivery: %w", err)
+	}
+	return nil
+}
+
+// CreateScanRun inserts a running scan run.
+func (s *Store) CreateScanRun(ctx context.Context, organizationID, repositoryID, kind, baseRevision, headRevision string) (string, error) {
+	var id string
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO scan_runs (organization_id, repository_id, kind, status, base_revision, head_revision, started_at)
+		VALUES ($1, $2, $3, 'running', NULLIF($4, ''), NULLIF($5, ''), now())
+		RETURNING id::text
+	`, organizationID, repositoryID, kind, baseRevision, headRevision).Scan(&id)
+	if err != nil {
+		return "", fmt.Errorf("create scan run: %w", err)
+	}
+	return id, nil
+}
+
+// UpdateScanRun finalizes or updates a scan run.
+func (s *Store) UpdateScanRun(ctx context.Context, id, status, outcome string, coverage []byte, message string) error {
+	if len(coverage) == 0 {
+		coverage = []byte(`{}`)
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE scan_runs
+		SET status = $2,
+			outcome = NULLIF($3, ''),
+			coverage = $4::jsonb,
+			error = NULLIF($5, ''),
+			finished_at = CASE WHEN $2 IN ('succeeded', 'failed', 'cancelled') THEN now() ELSE finished_at END
+		WHERE id = $1
+	`, id, status, outcome, string(coverage), message)
+	if err != nil {
+		return fmt.Errorf("update scan run: %w", err)
+	}
+	return nil
+}
+
+// UpsertFinding inserts or refreshes a finding, then records an occurrence.
+func (s *Store) UpsertFinding(ctx context.Context, organizationID, repositoryID, scanRunID, revision string, record FindingRecord) (string, error) {
+	if record.Fingerprint == "" {
+		record.Fingerprint = record.Engine + ":" + record.Path + ":" + fmt.Sprint(record.StartLine) + ":" + record.Title
+	}
+	if len(record.Evidence) == 0 {
+		record.Evidence = []byte(`{}`)
+	}
+	var id string
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO findings (
+			organization_id, repository_id, engine, fingerprint, title, description,
+			severity, confidence, cwe, first_seen_at, last_seen_at
+		)
+		VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), $7, $8, NULLIF($9, ''), now(), now())
+		ON CONFLICT (repository_id, engine, fingerprint) DO UPDATE
+		SET title = EXCLUDED.title,
+			description = EXCLUDED.description,
+			severity = EXCLUDED.severity,
+			confidence = EXCLUDED.confidence,
+			cwe = EXCLUDED.cwe,
+			last_seen_at = now(),
+			updated_at = now()
+		RETURNING id::text
+	`, organizationID, repositoryID, record.Engine, record.Fingerprint, record.Title, record.Description, record.Severity, record.Confidence, record.CWE).Scan(&id)
+	if err != nil {
+		return "", fmt.Errorf("upsert finding: %w", err)
+	}
+
+	_, err = s.pool.Exec(ctx, `
+		INSERT INTO finding_occurrences (finding_id, scan_run_id, revision, path, start_line, end_line, evidence)
+		VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
+	`, id, scanRunID, revision, record.Path, record.StartLine, record.EndLine, string(record.Evidence))
+	if err != nil {
+		return "", fmt.Errorf("insert finding occurrence: %w", err)
+	}
+	return id, nil
+}
+
+// ReconcileFindings marks findings not observed in a completed full-revision
+// scan as remediated. Manual risk decisions remain untouched. Call this only
+// for complete full-repository scans, never for diff-only PR scans.
+func (s *Store) ReconcileFindings(ctx context.Context, repositoryID, scanRunID string, engines []string) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE findings f
+		SET status = 'remediated', updated_at = now()
+		WHERE f.repository_id = $1
+			AND f.engine = ANY($2)
+			AND f.status NOT IN ('false_positive', 'risk_accepted', 'suppressed')
+			AND NOT EXISTS (
+				SELECT 1 FROM finding_occurrences o
+				WHERE o.finding_id = f.id AND o.scan_run_id = $3
+			)
+	`, repositoryID, engines, scanRunID)
+	if err != nil {
+		return 0, fmt.Errorf("reconcile findings: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// ListScanRuns returns recent scan runs.
+func (s *Store) ListScanRuns(ctx context.Context, limit int, allowedRepositories []string) ([]ScanRun, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id::text, repository_id::text, kind, status, COALESCE(outcome, ''),
+			COALESCE(base_revision, ''), COALESCE(head_revision, ''), COALESCE(error, ''),
+			started_at, finished_at, created_at
+		FROM scan_runs
+		WHERE ($2::text[] IS NULL OR repository_id::text = ANY($2))
+		ORDER BY created_at DESC
+		LIMIT $1
+	`, limit, allowedRepositories)
+	if err != nil {
+		return nil, fmt.Errorf("list scan runs: %w", err)
+	}
+	defer rows.Close()
+
+	var out []ScanRun
+	for rows.Next() {
+		var run ScanRun
+		if err := rows.Scan(&run.ID, &run.RepositoryID, &run.Kind, &run.Status, &run.Outcome, &run.BaseRevision, &run.HeadRevision, &run.Error, &run.StartedAt, &run.FinishedAt, &run.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan scan run: %w", err)
+		}
+		out = append(out, run)
+	}
+	return out, rows.Err()
+}
