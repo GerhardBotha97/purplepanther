@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import {
@@ -100,7 +100,17 @@ type FindingDetail = Finding & {
   repository_name: string;
   description?: string;
   severity_override_reason?: string;
+  decision_expires_at?: string;
   evidence?: Record<string, unknown>;
+};
+
+type FindingsPageResponse = {
+  findings: Finding[];
+  pagination: {
+    limit: number;
+    offset: number;
+    total: number;
+  };
 };
 
 type AIRun = {
@@ -528,6 +538,17 @@ const pageMeta: Record<Page, { title: string; subtitle: string }> = {
   settings: { title: "Settings", subtitle: "Authentication, enforcement, and AI model configuration." },
 };
 
+const hashPages = new Set<Page>([
+  "overview", "account", "repositories", "findings", "sast", "guidance",
+  "sca", "secrets", "dependencies", "sboms", "licenses", "scans",
+  "audit", "users", "tokens", "settings",
+]);
+
+function pageFromHash(): Page {
+  const value = window.location.hash.replace(/^#/, "").split("?")[0] as Page;
+  return hashPages.has(value) ? value : "overview";
+}
+
 class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -585,9 +606,10 @@ function App() {
   const [users, setUsers] = useState<UserSummary[]>([]);
   const [sessions, setSessions] = useState<UserSession[]>([]);
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
-  const [page, setPage] = useState<Page>("overview");
+  const [page, setPage] = useState<Page>(() => pageFromHash());
   const [selectedRepository, setSelectedRepository] = useState<Repository | null>(null);
   const [selectedFinding, setSelectedFinding] = useState<string | null>(null);
+  const [findingsVersion, setFindingsVersion] = useState(0);
   const [authRequired, setAuthRequired] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -600,6 +622,12 @@ function App() {
   const notify = useCallback((message: string) => {
     setToast(message);
     window.setTimeout(() => setToast(""), 3200);
+  }, []);
+
+  useEffect(() => {
+    const onHashChange = () => setPage(pageFromHash());
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
   const loadData = useCallback(async (me: Principal) => {
@@ -784,7 +812,12 @@ function App() {
                     key={item.id}
                     className={item.id === page ? "nav-item active" : "nav-item"}
                     aria-current={item.id === page ? "page" : undefined}
-                    onClick={() => setPage(item.id)}
+                    onClick={() => {
+                      setPage(item.id);
+                      if (window.location.hash !== `#${item.id}`) {
+                        window.location.hash = item.id;
+                      }
+                    }}
                   >
                     <Icon size={16} strokeWidth={1.8} />
                     <span>{item.label}</span>
@@ -891,22 +924,23 @@ function App() {
           <FindingsPage
             title="All findings"
             description="Deterministic and AI findings share one queue; evidence and enforcement stay distinct."
-            findings={findings}
             onSelect={setSelectedFinding}
             canTriage={canMaintain}
             onChanged={() => void refresh()}
             notify={notify}
+            refreshToken={findingsVersion}
           />
         ) : null}
         {page === "sast" ? (
           <FindingsPage
             title="AI SAST"
             description="Advisory findings with confidence, anchors, and model provenance."
-            findings={findings.filter((finding) => finding.engine === "ai_sast")}
+            engine="ai_sast"
             onSelect={setSelectedFinding}
             canTriage={canMaintain}
             onChanged={() => void refresh()}
             notify={notify}
+            refreshToken={findingsVersion}
           />
         ) : null}
         {page === "guidance" ? (
@@ -921,22 +955,24 @@ function App() {
           <FindingsPage
             title="Software composition analysis"
             description="Known vulnerable dependencies and advisory-backed fixed versions."
-            findings={findings.filter((finding) => finding.engine === "sca")}
+            engine="sca"
             onSelect={setSelectedFinding}
             canTriage={canMaintain}
             onChanged={() => void refresh()}
             notify={notify}
+            refreshToken={findingsVersion}
           />
         ) : null}
         {page === "secrets" ? (
           <FindingsPage
             title="Secrets"
             description="Detection-only findings. Raw secret values never enter durable storage."
-            findings={findings.filter((finding) => finding.engine === "betterleaks")}
+            engine="betterleaks"
             onSelect={setSelectedFinding}
             canTriage={canMaintain}
             onChanged={() => void refresh()}
             notify={notify}
+            refreshToken={findingsVersion}
           />
         ) : null}
         {page === "dependencies" ? <DependenciesPage dependencies={dependencies} /> : null}
@@ -978,7 +1014,10 @@ function App() {
           id={selectedFinding}
           canTriage={canMaintain}
           onClose={() => setSelectedFinding(null)}
-          onChanged={() => void refresh()}
+          onChanged={() => {
+            void refresh();
+            setFindingsVersion((value) => value + 1);
+          }}
           notify={notify}
         />
       ) : null}
@@ -1475,54 +1514,107 @@ function RepositoriesPage({ repositories, onSelect }: { repositories: Repository
 function FindingsPage({
   title,
   description,
-  findings,
+  engine,
   onSelect,
   canTriage,
   onChanged,
   notify,
+  refreshToken = 0,
 }: {
   title: string;
   description: string;
-  findings: Finding[];
+  engine?: string;
   onSelect: (id: string) => void;
   canTriage: boolean;
   onChanged: () => void;
   notify: (message: string) => void;
+  refreshToken?: number;
 }) {
   const [query, setQuery] = useState("");
   const [severity, setSeverity] = useState("all");
   const [status, setStatus] = useState("all");
+  const [limit, setLimit] = useState(50);
+  const [offset, setOffset] = useState(0);
+  const [rows, setRows] = useState<Finding[]>([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [dataError, setDataError] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const [bulkStatus, setBulkStatus] = useState("confirmed");
   const [bulkReason, setBulkReason] = useState("");
   const [bulkExpiry, setBulkExpiry] = useState("");
   const [bulkSaving, setBulkSaving] = useState(false);
 
-  const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    return findings.filter((finding) => {
-      if (severity !== "all" && finding.severity !== severity) return false;
-      if (status !== "all" && finding.status !== status) return false;
-      if (!needle) return true;
-      return `${finding.title} ${finding.path ?? ""} ${finding.cwe ?? ""} ${finding.engine}`.toLowerCase().includes(needle);
-    });
-  }, [findings, query, severity, status]);
+  const loadPage = useCallback(async () => {
+    setLoading(true);
+    setDataError("");
+    try {
+      const params = new URLSearchParams({
+        limit: String(limit),
+        offset: String(offset),
+      });
+      if (query.trim()) params.set("q", query.trim());
+      if (severity !== "all") params.set("severity", severity);
+      if (status !== "all") params.set("status", status);
+      if (engine) params.set("engine", engine);
+      const data = await api<FindingsPageResponse>(`/api/v1/findings?${params.toString()}`);
+      setRows(data.findings ?? []);
+      setTotal(data.pagination?.total ?? 0);
+    } catch (cause) {
+      setRows([]);
+      setTotal(0);
+      setDataError(cause instanceof Error ? cause.message : "Unable to load findings");
+    } finally {
+      setLoading(false);
+    }
+  }, [engine, limit, offset, query, severity, status]);
 
-  const allSelected = filtered.length > 0 && filtered.every((finding) => selected.includes(finding.id));
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadPage();
+    }, query.trim() ? 250 : 0);
+    return () => window.clearTimeout(timer);
+  }, [loadPage, query, refreshToken]);
+
+  useEffect(() => {
+    setOffset(0);
+    setSelected([]);
+  }, [engine]);
+
+  const updateQuery = (value: string) => {
+    setQuery(value);
+    setOffset(0);
+    setSelected([]);
+  };
+
+  const updateSeverity = (value: string) => {
+    setSeverity(value);
+    setOffset(0);
+    setSelected([]);
+  };
+
+  const updateStatus = (value: string) => {
+    setStatus(value);
+    setOffset(0);
+    setSelected([]);
+  };
+
+  const allSelected = rows.length > 0 && rows.every((finding) => selected.includes(finding.id));
   const toggleAll = () => {
     if (allSelected) {
-      setSelected((current) => current.filter((id) => !filtered.some((finding) => finding.id === id)));
+      setSelected((current) => current.filter((id) => !rows.some((finding) => finding.id === id)));
     } else {
-      setSelected((current) => Array.from(new Set([...current, ...filtered.map((finding) => finding.id)])));
+      setSelected((current) => Array.from(new Set([...current, ...rows.map((finding) => finding.id)])));
     }
   };
   const toggle = (id: string) => {
     setSelected((current) => current.includes(id) ? current.filter((value) => value !== id) : [...current, id]);
   };
   const requiresDetails = bulkStatus === "risk_accepted" || bulkStatus === "suppressed";
+  const bulkExpiryValid = !requiresDetails || (!!bulkExpiry && new Date(bulkExpiry).getTime() > Date.now());
   const applyBulk = async () => {
     if (!canTriage || selected.length === 0) return;
-    if (requiresDetails && (!bulkReason.trim() || !bulkExpiry)) return;
+    if (requiresDetails && (!bulkReason.trim() || !bulkExpiryValid)) return;
     setBulkSaving(true);
     try {
       const result = await api<{ updated: number; failed: number }>("/api/v1/findings/bulk", {
@@ -1539,6 +1631,7 @@ function FindingsPage({
       setBulkReason("");
       setBulkExpiry("");
       onChanged();
+      await loadPage();
     } catch (cause) {
       notify(cause instanceof Error ? cause.message : "Bulk update failed");
     } finally {
@@ -1548,13 +1641,17 @@ function FindingsPage({
 
   return (
     <section className="panel">
-      <PanelHeading title={title} subtitle={description} action={<span className="count-pill">{filtered.length} findings</span>} />
+      <PanelHeading
+        title={title}
+        subtitle={description}
+        action={<span className="count-pill">{loading ? "Loading..." : `${total} findings`}</span>}
+      />
       <div className="filter-bar">
         <div className="search-box">
           <Search size={15} />
-          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search title, path, CWE..." />
+          <input value={query} onChange={(event) => updateQuery(event.target.value)} placeholder="Search title, path, CWE..." />
         </div>
-        <select value={severity} onChange={(event) => setSeverity(event.target.value)} aria-label="Severity">
+        <select value={severity} onChange={(event) => updateSeverity(event.target.value)} aria-label="Severity">
           <option value="all">All severities</option>
           <option value="critical">Critical</option>
           <option value="high">High</option>
@@ -1562,7 +1659,7 @@ function FindingsPage({
           <option value="low">Low</option>
           <option value="unknown">Unknown</option>
         </select>
-        <select value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Status">
+        <select value={status} onChange={(event) => updateStatus(event.target.value)} aria-label="Status">
           <option value="all">All statuses</option>
           <option value="open">Open</option>
           <option value="in_review">In review</option>
@@ -1574,6 +1671,7 @@ function FindingsPage({
           <option value="reopened">Reopened</option>
         </select>
       </div>
+      {dataError ? <div className="alert"><AlertTriangle size={16} /> {dataError}</div> : null}
       {canTriage && selected.length > 0 ? (
         <div className="bulk-bar">
           <strong>{selected.length} selected</strong>
@@ -1589,24 +1687,40 @@ function FindingsPage({
           </select>
           <input value={bulkReason} onChange={(event) => setBulkReason(event.target.value)} placeholder="Reason" aria-label="Bulk reason" />
           <input type="datetime-local" value={bulkExpiry} onChange={(event) => setBulkExpiry(event.target.value)} aria-label="Bulk expiry" />
-          <button className="button" onClick={() => void applyBulk()} disabled={bulkSaving || (requiresDetails && (!bulkReason.trim() || !bulkExpiry))}>
+          <button className="button" onClick={() => void applyBulk()} disabled={bulkSaving || (requiresDetails && (!bulkReason.trim() || !bulkExpiryValid))}>
             {bulkSaving ? "Applying..." : "Apply"}
           </button>
           <button className="text-button" onClick={() => setSelected([])}>Clear</button>
         </div>
       ) : null}
-      {filtered.length === 0 ? (
+      {loading ? (
+        <div className="skeleton-block" />
+      ) : rows.length === 0 ? (
         <EmptyPanel icon={ShieldAlert} title="No matching findings" body="Adjust the filters or run a scan to populate this view." />
       ) : (
-        <FindingsTable
-          findings={filtered}
-          onSelect={onSelect}
-          selectable={canTriage}
-          selected={selected}
-          onToggle={toggle}
-          onToggleAll={toggleAll}
-          allSelected={allSelected}
-        />
+        <>
+          <FindingsTable
+            findings={rows}
+            onSelect={onSelect}
+            selectable={canTriage}
+            selected={selected}
+            onToggle={toggle}
+            onToggleAll={toggleAll}
+            allSelected={allSelected}
+          />
+          <div className="pagination">
+            <span>Showing {offset + 1}–{Math.min(offset + limit, total)} of {total}</span>
+            <div className="pagination-actions">
+              <select aria-label="Rows per page" value={limit} onChange={(event) => { setLimit(Number(event.target.value)); setOffset(0); }}>
+                <option value={25}>25 rows</option>
+                <option value={50}>50 rows</option>
+                <option value={100}>100 rows</option>
+              </select>
+              <button className="button secondary" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - limit))}>Previous</button>
+              <button className="button secondary" disabled={offset + limit >= total} onClick={() => setOffset(offset + limit)}>Next</button>
+            </div>
+          </div>
+        </>
       )}
     </section>
   );
@@ -1666,7 +1780,16 @@ function FindingsTable({
               ) : null}
               <td><SeverityBadge value={finding.severity} /></td>
               <td>
-                <div className="finding-title">{finding.title}</div>
+                <button
+                  type="button"
+                  className="finding-title row-link"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onSelect(finding.id);
+                  }}
+                >
+                  {finding.title}
+                </button>
                 {finding.cwe ? <span className="mono subtle">{finding.cwe}</span> : null}
               </td>
               <td><EngineBadge engine={finding.engine} /></td>
@@ -2914,6 +3037,8 @@ function FindingDrawer({
   const [expiresAt, setExpiresAt] = useState("");
   const [saving, setSaving] = useState(false);
   const [savingSeverity, setSavingSeverity] = useState(false);
+  const drawerRef = useRef<HTMLElement | null>(null);
+  const previousFocus = useRef<HTMLElement | null>(null);
 
   const applyDetail = useCallback((data: FindingDetail) => {
     setDetail(data);
@@ -2935,8 +3060,37 @@ function FindingDrawer({
   }, [load]);
 
   useEffect(() => {
+    previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    drawerRef.current?.focus();
+    return () => {
+      previousFocus.current?.focus();
+    };
+  }, []);
+
+  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      if (event.key !== "Tab" || !drawerRef.current) return;
+      const focusable = Array.from(drawerRef.current.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      )).filter((node) => node.offsetParent !== null);
+      if (focusable.length === 0) {
+        event.preventDefault();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -2984,10 +3138,11 @@ function FindingDrawer({
   };
 
   const requiresExceptionDetails = status === "risk_accepted" || status === "suppressed";
+  const expiryValid = !requiresExceptionDetails || (!!expiresAt && new Date(expiresAt).getTime() > Date.now());
 
   return (
     <div className="drawer-backdrop" onClick={onClose}>
-      <aside className="drawer" role="dialog" aria-modal="true" aria-labelledby="finding-drawer-title" onClick={(event) => event.stopPropagation()}>
+      <aside ref={drawerRef} tabIndex={-1} className="drawer" role="dialog" aria-modal="true" aria-labelledby="finding-drawer-title" onClick={(event) => event.stopPropagation()}>
         <div className="drawer-header">
           <div>
             <p className="eyebrow">Finding evidence</p>
@@ -3067,6 +3222,9 @@ function FindingDrawer({
               <Detail label="Location" value={location(detail)} mono />
               <Detail label="Confidence" value={confidence(detail.confidence)} />
               <Detail label="Fingerprint" value={detail.fingerprint.slice(0, 18)} mono />
+              {detail.decision_expires_at ? (
+                <Detail label="Decision expiry" value={formatDate(detail.decision_expires_at)} />
+              ) : null}
             </div>
 
             {detail.description ? (
@@ -3101,6 +3259,11 @@ function FindingDrawer({
                   <label>
                     Expiry {requiresExceptionDetails ? "(required)" : "(optional)"}
                     <input type="datetime-local" value={expiresAt} onChange={(event) => setExpiresAt(event.target.value)} />
+                    {requiresExceptionDetails ? (
+                      <small className={expiryValid ? "field-success" : "field-warning"}>
+                        {expiryValid ? "Expiry is in the future." : "Choose a future expiry."}
+                      </small>
+                    ) : null}
                   </label>
                 </div>
                 <label>
@@ -3110,7 +3273,7 @@ function FindingDrawer({
                 <button
                   className="button"
                   onClick={() => void save()}
-                  disabled={saving || (requiresExceptionDetails && (!reason.trim() || !expiresAt))}
+                  disabled={saving || (requiresExceptionDetails && (!reason.trim() || !expiryValid))}
                 >
                   <CheckCircle2 size={15} />
                   {saving ? "Saving..." : "Save decision"}

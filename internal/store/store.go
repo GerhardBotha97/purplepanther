@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -134,10 +135,35 @@ type Finding struct {
 	LastSeenAt       time.Time `json:"last_seen_at"`
 }
 
-// ListFindings returns findings with their latest occurrence.
-func (s *Store) ListFindings(ctx context.Context, limit int, allowedRepositories []string) ([]Finding, error) {
+// FindingQuery controls server-side finding filtering and pagination.
+type FindingQuery struct {
+	Limit               int
+	Offset              int
+	AllowedRepositories []string
+	RepositoryID        string
+	Engine              string
+	Severity            string
+	Status              string
+	Search              string
+}
+
+// ListFindings returns a filtered page of findings and the total matching count.
+func (s *Store) ListFindings(ctx context.Context, query FindingQuery) ([]Finding, int, error) {
+	limit := query.Limit
 	if limit <= 0 || limit > 500 {
 		limit = 100
+	}
+	offset := query.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	search := ""
+	if trimmed := strings.TrimSpace(query.Search); trimmed != "" {
+		search = "%" + trimmed + "%"
+	}
+	count, err := s.countFindings(ctx, query, search)
+	if err != nil {
+		return nil, 0, err
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT
@@ -165,12 +191,17 @@ func (s *Store) ListFindings(ctx context.Context, limit int, allowedRepositories
 			ORDER BY created_at DESC
 			LIMIT 1
 		) o ON true
-		WHERE ($2::text[] IS NULL OR f.repository_id::text = ANY($2))
-		ORDER BY f.last_seen_at DESC
-		LIMIT $1
-	`, limit, allowedRepositories)
+		WHERE ($1::text[] IS NULL OR f.repository_id::text = ANY($1))
+			AND ($2 = '' OR f.repository_id::text = $2)
+			AND ($3 = '' OR f.engine = $3)
+			AND ($4 = '' OR COALESCE(f.severity_override, f.severity) = $4)
+			AND ($5 = '' OR f.status = $5)
+			AND ($6 = '' OR f.title ILIKE $6 OR COALESCE(f.description, '') ILIKE $6 OR COALESCE(o.path, '') ILIKE $6)
+		ORDER BY f.last_seen_at DESC, f.id DESC
+		LIMIT $7 OFFSET $8
+	`, query.AllowedRepositories, query.RepositoryID, query.Engine, query.Severity, query.Status, search, limit, offset)
 	if err != nil {
-		return nil, fmt.Errorf("list findings: %w", err)
+		return nil, 0, fmt.Errorf("list findings: %w", err)
 	}
 	defer rows.Close()
 
@@ -195,11 +226,36 @@ func (s *Store) ListFindings(ctx context.Context, limit int, allowedRepositories
 			&finding.FirstSeenAt,
 			&finding.LastSeenAt,
 		); err != nil {
-			return nil, fmt.Errorf("scan finding: %w", err)
+			return nil, 0, fmt.Errorf("scan finding: %w", err)
 		}
 		out = append(out, finding)
 	}
-	return out, rows.Err()
+	return out, count, rows.Err()
+}
+
+func (s *Store) countFindings(ctx context.Context, query FindingQuery, search string) (int, error) {
+	var total int
+	err := s.pool.QueryRow(ctx, `
+		SELECT COUNT(*)
+		FROM findings f
+		LEFT JOIN LATERAL (
+			SELECT path
+			FROM finding_occurrences
+			WHERE finding_id = f.id
+			ORDER BY created_at DESC
+			LIMIT 1
+		) o ON true
+		WHERE ($1::text[] IS NULL OR f.repository_id::text = ANY($1))
+			AND ($2 = '' OR f.repository_id::text = $2)
+			AND ($3 = '' OR f.engine = $3)
+			AND ($4 = '' OR COALESCE(f.severity_override, f.severity) = $4)
+			AND ($5 = '' OR f.status = $5)
+			AND ($6 = '' OR f.title ILIKE $6 OR COALESCE(f.description, '') ILIKE $6 OR COALESCE(o.path, '') ILIKE $6)
+	`, query.AllowedRepositories, query.RepositoryID, query.Engine, query.Severity, query.Status, search).Scan(&total)
+	if err != nil {
+		return 0, fmt.Errorf("count findings: %w", err)
+	}
+	return total, nil
 }
 
 // Job is a claimed or listed job.

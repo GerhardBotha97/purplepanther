@@ -307,6 +307,21 @@ p { color: var(--muted); line-height: 1.5; }
 .clickable:hover td { background: rgba(167, 139, 250, 0.045); }
 .row-chevron { color: var(--muted-2); }
 .finding-title { font-weight: 600; margin-bottom: 2px; }
+.row-link {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.row-link:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.row-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 3px; }
+.pagination { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; color: var(--muted); font-size: 11px; flex-wrap: wrap; }
+.pagination-actions { display: flex; align-items: center; gap: 6px; }
+.pagination select { border: 1px solid var(--line); background: var(--surface-2); color: var(--text); border-radius: 8px; padding: 7px 8px; font-size: 11px; }
 .subtle { color: var(--muted); }
 .mono { font-family: "SFMono-Regular", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
 

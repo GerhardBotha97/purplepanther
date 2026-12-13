@@ -111,6 +111,11 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Logg
 					"user_sessions", stats.UserSessions,
 				)
 			}
+			if expired, err := st.ExpireRiskAcceptances(ctx); err != nil {
+				log.Error("expire risk acceptances failed", "error", err)
+			} else if expired > 0 {
+				log.Info("expired finding decisions", "count", expired)
+			}
 		case <-reap.C:
 			if count, err := st.ReapExpiredJobs(ctx); err != nil {
 				log.Error("reap expired jobs", "error", err)
@@ -174,7 +179,7 @@ func (w *worker) run(ctx context.Context, job *store.Job) {
 	log.Info("job succeeded")
 }
 
-func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *store.Job) error {
+func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *store.Job) (retErr error) {
 	if w.opts.GitHub == nil {
 		return errors.New("GitHub App is not configured")
 	}
@@ -187,6 +192,11 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 	}
 	if payload.Owner == "" || payload.Repo == "" || payload.HeadSHA == "" || payload.InstallationID == 0 {
 		return errors.New("scan payload is missing repository, revision, or installation")
+	}
+	if count, err := w.st.ExpireRiskAcceptances(ctx); err != nil {
+		log.Warn("expire risk acceptances before scan failed", "error", err)
+	} else if count > 0 {
+		log.Info("expired finding decisions before scan", "count", count)
 	}
 
 	scanRunID, err := w.st.CreateScanRun(ctx, payload.OrganizationID, payload.RepositoryID, "pull_request", payload.BaseSHA, payload.HeadSHA)
@@ -205,6 +215,13 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 	scanOutcome := "clean"
 	var scanErr string
 	defer func() {
+		if retErr != nil {
+			scanStatus = "failed"
+			scanOutcome = "error"
+			if scanErr == "" {
+				scanErr = retErr.Error()
+			}
+		}
 		if updateErr := w.st.UpdateScanRun(context.WithoutCancel(ctx), scanRunID, scanStatus, scanOutcome, []byte(`{}`), scanErr); updateErr != nil {
 			log.Error("update scan run failed", "error", updateErr)
 		}
@@ -309,6 +326,7 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 
 	secretConclusion := "success"
 	secretSummary := "No secrets findings on this revision."
+	coverageComplete := true
 	if secretCount > 0 {
 		secretConclusion = "neutral"
 		secretSummary = fmt.Sprintf("%d secrets findings on this revision.", secretCount)
@@ -317,6 +335,7 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 		secretConclusion = "neutral"
 		secretSummary = fmt.Sprintf("Secrets scan coverage is incomplete (%s).", secretResult.Outcome)
 		scanOutcome = "incomplete"
+		coverageComplete = false
 	}
 	if secretCount > 0 {
 		scanOutcome = "findings"
@@ -324,8 +343,10 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 	supply, supplyErr := w.runSupplyChain(ctx, log, payload.OrganizationID, payload.RepositoryID, scanRunID, payload.HeadSHA, workspace)
 	if supplyErr != nil {
 		log.Error("supply chain analysis failed", "error", supplyErr)
+		secretConclusion = "neutral"
 		secretSummary += " Supply-chain analysis is incomplete."
 		scanOutcome = "incomplete"
+		coverageComplete = false
 	} else {
 		secretSummary += fmt.Sprintf(" %d dependencies, %d advisories, %d license findings.", supply.Dependencies, supply.Advisories, supply.LicenseFindings)
 		if supply.Advisories+supply.LicenseFindings > 0 {
@@ -335,14 +356,7 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 		maxSeverityFound = higherSeverity(maxSeverityFound, supply.MaxSeverity)
 	}
 	if enforce {
-		if secretConclusion == "neutral" && severityRank(maxSeverityFound) >= severityRank(severityThreshold) {
-			secretConclusion = "failure"
-		} else if secretConclusion == "neutral" {
-			secretConclusion = "success"
-		}
-		if secretResult.Outcome != scanner.OutcomeSuccess {
-			secretConclusion = "failure"
-		}
+		secretConclusion = securityCheckConclusion(secretConclusion, coverageComplete, maxSeverityFound, severityThreshold, secretResult.Outcome)
 		secretSummary += fmt.Sprintf(" Enforcement mode at %s severity or above; this check can block merges.", severityThreshold)
 	} else {
 		secretSummary += " Advisory mode; this check does not block merges."
@@ -467,7 +481,7 @@ func (w *worker) runSupplyChain(ctx context.Context, log *slog.Logger, organizat
 	}
 	matches := sca.Match(inventory, advisories)
 	licensePolicy := licensepolicy.DefaultPolicy()
-	if settings, settingsErr := w.st.GetRepositorySettings(ctx, repositoryID); settingsErr == nil && len(settings.DeniedLicenses) > 0 {
+	if settings, settingsErr := w.st.GetRepositorySettings(ctx, repositoryID); settingsErr == nil {
 		licensePolicy.Deny = settings.DeniedLicenses
 	}
 	licenseFindings := licensepolicy.Evaluate(inventory, licensePolicy)
@@ -612,7 +626,7 @@ func (w *worker) runSupplyChain(ctx context.Context, log *slog.Logger, organizat
 	}, nil
 }
 
-func (w *worker) runDemo(ctx context.Context, log *slog.Logger, job *store.Job) error {
+func (w *worker) runDemo(ctx context.Context, log *slog.Logger, job *store.Job) (retErr error) {
 	if w.opts.Secrets == nil {
 		return errors.New("deterministic secrets scanner is not configured")
 	}
@@ -635,6 +649,11 @@ func (w *worker) runDemo(ctx context.Context, log *slog.Logger, job *store.Job) 
 	if info, err := os.Stat(target); err != nil || !info.IsDir() {
 		return fmt.Errorf("demo path is not a directory")
 	}
+	if count, err := w.st.ExpireRiskAcceptances(ctx); err != nil {
+		log.Warn("expire risk acceptances before demo scan failed", "error", err)
+	} else if count > 0 {
+		log.Info("expired finding decisions before demo scan", "count", count)
+	}
 
 	scanRunID, err := w.st.CreateScanRun(ctx, payload.OrganizationID, payload.RepositoryID, "demo", "", payload.Revision)
 	if err != nil {
@@ -642,6 +661,13 @@ func (w *worker) runDemo(ctx context.Context, log *slog.Logger, job *store.Job) 
 	}
 	scanStatus, scanOutcome, scanErr := "succeeded", "clean", ""
 	defer func() {
+		if retErr != nil {
+			scanStatus = "failed"
+			scanOutcome = "error"
+			if scanErr == "" {
+				scanErr = retErr.Error()
+			}
+		}
 		if updateErr := w.st.UpdateScanRun(context.WithoutCancel(ctx), scanRunID, scanStatus, scanOutcome, []byte(`{}`), scanErr); updateErr != nil {
 			log.Error("update demo scan run failed", "error", updateErr)
 		}
@@ -913,6 +939,25 @@ func severityRank(value string) int {
 	default:
 		return 0
 	}
+}
+
+// securityCheckConclusion applies the deterministic enforcement decision. A
+// successful required check requires complete coverage and no finding at or
+// above the configured severity threshold.
+func securityCheckConclusion(conclusion string, coverageComplete bool, maxSeverity, threshold string, secretOutcome scanner.Outcome) string {
+	if !coverageComplete {
+		return "failure"
+	}
+	if conclusion == "neutral" {
+		if severityRank(maxSeverity) >= severityRank(threshold) {
+			return "failure"
+		}
+		conclusion = "success"
+	}
+	if secretOutcome != scanner.OutcomeSuccess {
+		return "failure"
+	}
+	return conclusion
 }
 
 func (w *worker) sendNotification(ctx context.Context, log *slog.Logger, event notify.Event) {

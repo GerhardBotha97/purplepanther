@@ -72,6 +72,7 @@ components:
             repository_name: { type: string }
             description: { type: string }
             severity_override_reason: { type: string }
+            decision_expires_at: { type: string, format: date-time }
             evidence: { type: object, additionalProperties: true }
     User:
       type: object
@@ -482,8 +483,39 @@ paths:
       parameters:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Offset'
+        - name: q
+          in: query
+          description: Case-insensitive search across title, description, and latest path.
+          schema: { type: string }
+        - name: severity
+          in: query
+          schema: { type: string, enum: [critical, high, medium, low, informational, unknown] }
+        - name: status
+          in: query
+          schema: { type: string }
+        - name: engine
+          in: query
+          schema: { type: string }
+        - name: repository_id
+          in: query
+          schema: { type: string, format: uuid }
       responses:
-        '200': { description: Findings }
+        '200':
+          description: Filtered findings page
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  findings:
+                    type: array
+                    items: { $ref: '#/components/schemas/Finding' }
+                  pagination:
+                    type: object
+                    properties:
+                      limit: { type: integer }
+                      offset: { type: integer }
+                      total: { type: integer }
   /api/v1/findings/{id}:
     get:
       tags: [findings]

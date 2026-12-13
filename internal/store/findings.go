@@ -32,6 +32,7 @@ type FindingDetail struct {
 	Evidence               map[string]any `json:"evidence,omitempty"`
 	FirstSeenAt            time.Time      `json:"first_seen_at"`
 	LastSeenAt             time.Time      `json:"last_seen_at"`
+	DecisionExpiresAt      *time.Time     `json:"decision_expires_at,omitempty"`
 }
 
 // GetFindingDetail returns one finding and its latest occurrence.
@@ -59,7 +60,8 @@ func (s *Store) GetFindingDetail(ctx context.Context, id string) (FindingDetail,
 			COALESCE(o.end_line, 0),
 			COALESCE(o.evidence, '{}'::jsonb),
 			f.first_seen_at,
-			f.last_seen_at
+			f.last_seen_at,
+			ra.expires_at
 		FROM findings f
 		JOIN repositories r ON r.id = f.repository_id
 		LEFT JOIN LATERAL (
@@ -69,6 +71,13 @@ func (s *Store) GetFindingDetail(ctx context.Context, id string) (FindingDetail,
 			ORDER BY created_at DESC
 			LIMIT 1
 		) o ON true
+		LEFT JOIN LATERAL (
+			SELECT expires_at
+			FROM risk_acceptances
+			WHERE finding_id = f.id AND revoked_at IS NULL
+			ORDER BY created_at DESC
+			LIMIT 1
+		) ra ON true
 		WHERE f.id = $1
 	`, id).Scan(
 		&detail.ID,
@@ -91,6 +100,7 @@ func (s *Store) GetFindingDetail(ctx context.Context, id string) (FindingDetail,
 		&evidence,
 		&detail.FirstSeenAt,
 		&detail.LastSeenAt,
+		&detail.DecisionExpiresAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return FindingDetail{}, fmt.Errorf("finding not found")
@@ -106,6 +116,9 @@ func (s *Store) GetFindingDetail(ctx context.Context, id string) (FindingDetail,
 
 // UpdateFindingStatus records a triage decision and an immutable audit event.
 func (s *Store) UpdateFindingStatus(ctx context.Context, id, status, reason, actor string, expiresAt *time.Time) (FindingDetail, error) {
+	if (status == "risk_accepted" || status == "suppressed") && (expiresAt == nil || !expiresAt.After(time.Now().UTC())) {
+		return FindingDetail{}, fmt.Errorf("risk acceptance and suppression require a future expiry")
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return FindingDetail{}, fmt.Errorf("begin finding update: %w", err)
@@ -226,6 +239,72 @@ func (s *Store) UpdateFindingSeverity(ctx context.Context, id, severity, reason,
 		return FindingDetail{}, fmt.Errorf("commit severity update: %w", err)
 	}
 	return s.GetFindingDetail(ctx, id)
+}
+
+// ExpireRiskAcceptances reopens findings whose latest risk acceptance or
+// suppression has passed its expiry. It is safe to call repeatedly.
+func (s *Store) ExpireRiskAcceptances(ctx context.Context) (int, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("begin expiry: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	rows, err := tx.Query(ctx, `
+		WITH expired AS (
+			SELECT f.id, f.organization_id
+			FROM findings f
+			JOIN LATERAL (
+				SELECT expires_at
+				FROM risk_acceptances
+				WHERE finding_id = f.id AND revoked_at IS NULL
+				ORDER BY created_at DESC
+				LIMIT 1
+			) ra ON true
+			WHERE f.status IN ('risk_accepted', 'suppressed')
+				AND ra.expires_at IS NOT NULL
+				AND ra.expires_at <= now()
+		)
+		UPDATE findings f
+		SET status = 'reopened', updated_at = now()
+		FROM expired e
+		WHERE f.id = e.id
+			AND f.status IN ('risk_accepted', 'suppressed')
+		RETURNING f.id::text, e.organization_id::text
+	`)
+	if err != nil {
+		return 0, fmt.Errorf("expire risk acceptances: %w", err)
+	}
+	type expiredFinding struct {
+		id             string
+		organizationID string
+	}
+	var expired []expiredFinding
+	for rows.Next() {
+		var item expiredFinding
+		if err := rows.Scan(&item.id, &item.organizationID); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("scan expired finding: %w", err)
+		}
+		expired = append(expired, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, fmt.Errorf("iterate expired findings: %w", err)
+	}
+	rows.Close()
+	for _, item := range expired {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO audit_events (organization_id, actor, action, target, metadata)
+			VALUES ($1, 'system', 'finding.expired', $2, $3::jsonb)
+		`, item.organizationID, item.id, `{"reason":"risk acceptance or suppression expired"}`); err != nil {
+			return 0, fmt.Errorf("record expiry audit: %w", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("commit expiry: %w", err)
+	}
+	return len(expired), nil
 }
 
 // AuditEvent is one immutable audit record.

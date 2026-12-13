@@ -645,8 +645,8 @@ func (s *Server) bulkUpdateFindings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid finding status"})
 		return
 	}
-	if (body.Status == "risk_accepted" || body.Status == "suppressed") && (strings.TrimSpace(body.Reason) == "" || body.ExpiresAt == nil) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "risk acceptance and suppression require a reason and expiry"})
+	if (body.Status == "risk_accepted" || body.Status == "suppressed") && (strings.TrimSpace(body.Reason) == "" || body.ExpiresAt == nil || !body.ExpiresAt.After(time.Now())) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "risk acceptance and suppression require a reason and a future expiry"})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
@@ -670,25 +670,46 @@ func (s *Server) bulkUpdateFindings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
+	if _, err := s.store.ExpireRiskAcceptances(ctx); err != nil {
+		s.log.Warn("expire risk acceptances failed", "error", err)
+	}
 	limit, offset := pageParams(r, 100)
-	out, err := s.store.ListFindings(ctx, limit+offset, principalRepositories(r))
+	out, total, err := s.store.ListFindings(ctx, store.FindingQuery{
+		Limit:               limit,
+		Offset:              offset,
+		AllowedRepositories: principalRepositories(r),
+		RepositoryID:        strings.TrimSpace(r.URL.Query().Get("repository_id")),
+		Engine:              strings.TrimSpace(r.URL.Query().Get("engine")),
+		Severity:            strings.TrimSpace(r.URL.Query().Get("severity")),
+		Status:              strings.TrimSpace(r.URL.Query().Get("status")),
+		Search:              strings.TrimSpace(r.URL.Query().Get("q")),
+	})
 	if err != nil {
 		s.log.Error("list findings failed", "error", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "findings unavailable"})
 		return
 	}
-	out = pageSlice(out, offset, limit)
 	if out == nil {
 		out = []store.Finding{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"findings": out})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"findings": out,
+		"pagination": map[string]any{
+			"limit":  limit,
+			"offset": offset,
+			"total":  total,
+		},
+	})
 }
 
 func (s *Server) findingDetail(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
+	if _, err := s.store.ExpireRiskAcceptances(ctx); err != nil {
+		s.log.Warn("expire risk acceptances failed", "error", err)
+	}
 	detail, err := s.store.GetFindingDetail(ctx, r.PathValue("id"))
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "finding not found"})
@@ -727,8 +748,8 @@ func (s *Server) updateFinding(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid finding status"})
 		return
 	}
-	if (body.Status == "risk_accepted" || body.Status == "suppressed") && (strings.TrimSpace(body.Reason) == "" || body.ExpiresAt == nil) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "risk acceptance and suppression require a reason and expiry"})
+	if (body.Status == "risk_accepted" || body.Status == "suppressed") && (strings.TrimSpace(body.Reason) == "" || body.ExpiresAt == nil || !body.ExpiresAt.After(time.Now())) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "risk acceptance and suppression require a reason and a future expiry"})
 		return
 	}
 	allowedSeverity := map[string]bool{
