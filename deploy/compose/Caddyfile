@@ -1,6 +1,30 @@
 :80 {
 	encode zstd gzip
-	reverse_proxy server:8080
+
+	# GitHub webhook deliveries are authenticated by HMAC signature verification.
+	@webhook path /api/v1/webhooks/github
+
+	# Direct local access (host curl, health checks) has no proxy header.
+	@local not header X-Forwarded-For *
+
+	# Through ngrok, the real client IP is the final X-Forwarded-For entry.
+	# ngrok appends the source IP, so a spoofed earlier value cannot satisfy the
+	# anchored allowlist.
+	@allowed header_regexp X-Forwarded-For (?:^|,\s*){$PURPLEPANTHER_ALLOWED_IP:127.0.0.1}\s*$
+
+	handle @webhook {
+		reverse_proxy server:8080
+	}
+	handle @local {
+		reverse_proxy server:8080
+	}
+	handle @allowed {
+		reverse_proxy server:8080
+	}
+	handle {
+		respond "Forbidden" 403
+	}
+
 	header {
 		X-Content-Type-Options nosniff
 		X-Frame-Options DENY

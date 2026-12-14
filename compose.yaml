@@ -137,6 +137,8 @@ services:
 
   proxy:
     image: caddy:2-alpine
+    environment:
+      PURPLEPANTHER_ALLOWED_IP: ${PURPLEPANTHER_ALLOWED_IP:-}
     ports:
       - "${PURPLEPANTHER_HTTP_PORT:-8080}:80"
     volumes:

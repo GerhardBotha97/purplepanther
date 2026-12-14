@@ -125,6 +125,24 @@ PURPLEPANTHER_DEV_ROLE=admin
 Docker Compose defaults development auth to `false` and uses the bootstrap
 administrator instead.
 
+## Network exposure
+
+The Compose proxy supports a client-IP allowlist for tunneled access:
+
+```sh
+PURPLEPANTHER_ALLOWED_IP=203.0.113.10
+```
+
+When set, requests arriving through a proxy/tunnel must have that IP as the
+final `X-Forwarded-For` entry. Local direct requests without a forwarded header
+remain allowed. The signed GitHub webhook path
+(`/api/v1/webhooks/github`) is exempt because GitHub delivers from changing IP
+ranges and authenticity is verified with HMAC.
+
+If the deployment is exposed through ngrok, ngrok's own IP-restriction traffic
+policy requires a paid plan. The proxy allowlist enforces the same restriction
+behind ngrok using the client IP that ngrok appends to `X-Forwarded-For`.
+
 ## Still to build
 
 - OIDC authorization-code sign-in, group-to-role mapping, and session cookies
