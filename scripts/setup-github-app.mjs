@@ -73,7 +73,7 @@ const manifest = {
 	setup_url: `${publicUrl}/repositories`,
 	description: "PurplePanther self-hosted code review and application security platform",
 	public: false,
-	default_events: ["pull_request", "push", "installation", "installation_repositories"],
+	default_events: ["pull_request", "push"],
 	default_permissions: {
 		contents: "read",
 		metadata: "read",

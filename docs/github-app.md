@@ -17,8 +17,9 @@ Subscribe to events:
 
 - **Pull request**
 - **Push**
-- **Installation**
-- **Installation repositories**
+
+Installation lifecycle events are delivered automatically to GitHub Apps; they
+are not selectable in the App manifest.
 
 ## Headless-friendly manifest setup
 
