@@ -353,6 +353,12 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 			secretConclusion = "neutral"
 			scanOutcome = "findings"
 		}
+		if !supply.CoverageComplete {
+			secretConclusion = "neutral"
+			secretSummary += fmt.Sprintf(" Supply-chain coverage is incomplete (%d limitation(s)).", supply.Limitations)
+			scanOutcome = "incomplete"
+			coverageComplete = false
+		}
 		maxSeverityFound = higherSeverity(maxSeverityFound, supply.MaxSeverity)
 	}
 	if enforce {
@@ -463,11 +469,19 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 }
 
 type supplySummary struct {
-	Dependencies    int
-	Advisories      int
-	LicenseFindings int
-	SBOMs           int
-	MaxSeverity     string
+	Dependencies     int
+	Advisories       int
+	LicenseFindings  int
+	SBOMs            int
+	MaxSeverity      string
+	CoverageComplete bool
+	Limitations      int
+}
+
+// inventoryCoverageComplete reports whether the dependency parser found
+// supported files without reporting unpinned or unsupported coverage gaps.
+func inventoryCoverageComplete(inventory sca.Inventory) bool {
+	return len(inventory.Limitations) == 0
 }
 
 func (w *worker) runSupplyChain(ctx context.Context, log *slog.Logger, organizationID, repositoryID, scanRunID, revision, workspace string) (supplySummary, error) {
@@ -618,11 +632,13 @@ func (w *worker) runSupplyChain(ctx context.Context, log *slog.Logger, organizat
 		"sboms", sboms,
 	)
 	return supplySummary{
-		Dependencies:    len(inventory.Packages),
-		Advisories:      len(matches),
-		LicenseFindings: len(licenseFindings),
-		SBOMs:           sboms,
-		MaxSeverity:     maxSeverity,
+		Dependencies:     len(inventory.Packages),
+		Advisories:       len(matches),
+		LicenseFindings:  len(licenseFindings),
+		SBOMs:            sboms,
+		MaxSeverity:      maxSeverity,
+		CoverageComplete: inventoryCoverageComplete(inventory),
+		Limitations:      len(inventory.Limitations),
 	}, nil
 }
 
@@ -807,6 +823,9 @@ func (w *worker) runDemo(ctx context.Context, log *slog.Logger, job *store.Job) 
 	supply, supplyErr := w.runSupplyChain(ctx, log, payload.OrganizationID, payload.RepositoryID, scanRunID, payload.Revision, target)
 	if supplyErr != nil {
 		log.Error("demo supply chain analysis failed", "error", supplyErr)
+		scanOutcome = "incomplete"
+	} else if !supply.CoverageComplete {
+		log.Warn("demo supply chain coverage incomplete", "limitations", supply.Limitations)
 		scanOutcome = "incomplete"
 	}
 	if scanOutcome != "incomplete" {

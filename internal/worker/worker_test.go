@@ -3,8 +3,18 @@ package worker
 import (
 	"testing"
 
+	"github.com/purplepanther/purplepanther/internal/sca"
 	"github.com/purplepanther/purplepanther/internal/scanner"
 )
+
+func TestInventoryCoverageComplete(t *testing.T) {
+	if !inventoryCoverageComplete(sca.Inventory{}) {
+		t.Fatal("empty limitations should be complete")
+	}
+	if inventoryCoverageComplete(sca.Inventory{Limitations: []string{"flask>=3 is unpinned"}}) {
+		t.Fatal("reported parser limitations must be incomplete")
+	}
+}
 
 func TestSecurityCheckConclusion(t *testing.T) {
 	cases := []struct {

@@ -1599,12 +1599,27 @@ function FindingsPage({
     setSelected([]);
   };
 
+  const changePage = (next: number) => {
+    setSelected([]);
+    setOffset(Math.max(0, next));
+  };
+
+  const changeLimit = (next: number) => {
+    setSelected([]);
+    setLimit(next);
+    setOffset(0);
+  };
+
+  useEffect(() => {
+    setSelected([]);
+  }, [offset, limit, refreshToken]);
+
   const allSelected = rows.length > 0 && rows.every((finding) => selected.includes(finding.id));
   const toggleAll = () => {
     if (allSelected) {
-      setSelected((current) => current.filter((id) => !rows.some((finding) => finding.id === id)));
+      setSelected([]);
     } else {
-      setSelected((current) => Array.from(new Set([...current, ...rows.map((finding) => finding.id)])));
+      setSelected(rows.map((finding) => finding.id));
     }
   };
   const toggle = (id: string) => {
@@ -1674,7 +1689,7 @@ function FindingsPage({
       {dataError ? <div className="alert"><AlertTriangle size={16} /> {dataError}</div> : null}
       {canTriage && selected.length > 0 ? (
         <div className="bulk-bar">
-          <strong>{selected.length} selected</strong>
+          <strong>{selected.length} selected on this page</strong>
           <select value={bulkStatus} onChange={(event) => setBulkStatus(event.target.value)} aria-label="Bulk status">
             <option value="open">Open</option>
             <option value="in_review">In review</option>
@@ -1711,13 +1726,13 @@ function FindingsPage({
           <div className="pagination">
             <span>Showing {offset + 1}–{Math.min(offset + limit, total)} of {total}</span>
             <div className="pagination-actions">
-              <select aria-label="Rows per page" value={limit} onChange={(event) => { setLimit(Number(event.target.value)); setOffset(0); }}>
+              <select aria-label="Rows per page" value={limit} onChange={(event) => changeLimit(Number(event.target.value))}>
                 <option value={25}>25 rows</option>
                 <option value={50}>50 rows</option>
                 <option value={100}>100 rows</option>
               </select>
-              <button className="button secondary" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - limit))}>Previous</button>
-              <button className="button secondary" disabled={offset + limit >= total} onClick={() => setOffset(offset + limit)}>Next</button>
+              <button className="button secondary" disabled={offset === 0} onClick={() => changePage(offset - limit)}>Previous</button>
+              <button className="button secondary" disabled={offset + limit >= total} onClick={() => changePage(offset + limit)}>Next</button>
             </div>
           </div>
         </>
@@ -1752,7 +1767,7 @@ function FindingsTable({
           <tr>
             {selectable ? (
               <th className="checkbox-cell">
-                <input type="checkbox" checked={allSelected} onChange={onToggleAll} aria-label="Select all findings" />
+                <input type="checkbox" checked={allSelected} onChange={onToggleAll} aria-label="Select all findings on this page" />
               </th>
             ) : null}
             <th>Severity</th>
