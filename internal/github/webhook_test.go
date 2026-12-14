@@ -49,3 +49,31 @@ func TestParsePullRequestEvent(t *testing.T) {
 		t.Fatal("expected closed to be skipped")
 	}
 }
+
+func TestParsePushEvent(t *testing.T) {
+	body := []byte(`{
+		"ref": "refs/heads/main",
+		"before": "old",
+		"after": "new",
+		"deleted": false,
+		"repository": {"id": 1, "name": "repo", "full_name": "org/repo", "default_branch": "main", "owner": {"login": "org"}},
+		"installation": {"id": 99, "account": {"login": "org", "type": "Organization"}}
+	}`)
+	event, err := ParsePushEvent(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if event.After != "new" || event.Ref != "refs/heads/main" || event.Installation.ID != 99 {
+		t.Fatalf("unexpected push event: %+v", event)
+	}
+}
+
+func TestParseInstallationEvent(t *testing.T) {
+	event, err := ParseInstallationEvent([]byte(`{"action":"suspend","installation":{"id":99,"account":{"login":"org","type":"Organization"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if event.Action != "suspend" || event.Installation.ID != 99 {
+		t.Fatalf("unexpected installation event: %+v", event)
+	}
+}

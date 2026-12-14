@@ -52,6 +52,92 @@ func (s *Store) DefaultOrganizationID(ctx context.Context) (string, error) {
 	return id, nil
 }
 
+// Installation is a synchronized GitHub App installation.
+type Installation struct {
+	ID             string     `json:"id"`
+	InstallationID int64      `json:"installation_id"`
+	AccountLogin   string     `json:"account_login"`
+	AccountType    string     `json:"account_type"`
+	SuspendedAt    *time.Time `json:"suspended_at,omitempty"`
+	UpdatedAt      time.Time  `json:"updated_at"`
+}
+
+// ListInstallations returns synchronized GitHub App installations.
+func (s *Store) ListInstallations(ctx context.Context) ([]Installation, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id::text, installation_id, account_login, account_type, suspended_at, updated_at
+		FROM github_installations
+		ORDER BY account_login
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list installations: %w", err)
+	}
+	defer rows.Close()
+	var out []Installation
+	for rows.Next() {
+		var item Installation
+		if err := rows.Scan(&item.ID, &item.InstallationID, &item.AccountLogin, &item.AccountType, &item.SuspendedAt, &item.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("scan installation: %w", err)
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// SetInstallationSuspended marks an installation suspended or active.
+func (s *Store) SetInstallationSuspended(ctx context.Context, installationID int64, suspended bool) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE github_installations
+		SET suspended_at = CASE WHEN $2 THEN now() ELSE NULL END,
+			updated_at = now()
+		WHERE installation_id = $1
+	`, installationID, suspended)
+	if err != nil {
+		return fmt.Errorf("set installation suspended: %w", err)
+	}
+	return nil
+}
+
+// RepositoryTarget is the information needed to start a full repository scan.
+type RepositoryTarget struct {
+	ID             string
+	OrganizationID string
+	Owner          string
+	Name           string
+	FullName       string
+	DefaultBranch  string
+	InstallationID int64
+	Archived       bool
+}
+
+// GetRepositoryTarget returns one repository with its GitHub installation id.
+func (s *Store) GetRepositoryTarget(ctx context.Context, id string) (RepositoryTarget, error) {
+	var target RepositoryTarget
+	err := s.pool.QueryRow(ctx, `
+		SELECT r.id::text, r.organization_id::text, r.owner, r.name, r.full_name,
+			r.default_branch, gi.installation_id, r.archived
+		FROM repositories r
+		JOIN github_installations gi ON gi.id = r.installation_id
+		WHERE r.id = $1
+	`, id).Scan(
+		&target.ID,
+		&target.OrganizationID,
+		&target.Owner,
+		&target.Name,
+		&target.FullName,
+		&target.DefaultBranch,
+		&target.InstallationID,
+		&target.Archived,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return RepositoryTarget{}, fmt.Errorf("repository not found")
+	}
+	if err != nil {
+		return RepositoryTarget{}, fmt.Errorf("get repository target: %w", err)
+	}
+	return target, nil
+}
+
 // UpsertInstallation records a GitHub App installation and returns its local ID.
 func (s *Store) UpsertInstallation(ctx context.Context, organizationID string, installationID int64, login, accountType string) (string, error) {
 	var id string
@@ -78,7 +164,9 @@ func (s *Store) UpsertRepository(ctx context.Context, organizationID, installati
 		INSERT INTO repositories (organization_id, installation_id, github_id, owner, name, full_name, default_branch, private, archived)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		ON CONFLICT (github_id) DO UPDATE
-		SET owner = EXCLUDED.owner,
+		SET organization_id = EXCLUDED.organization_id,
+			installation_id = EXCLUDED.installation_id,
+			owner = EXCLUDED.owner,
 			name = EXCLUDED.name,
 			full_name = EXCLUDED.full_name,
 			default_branch = EXCLUDED.default_branch,

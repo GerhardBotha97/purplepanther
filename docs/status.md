@@ -15,6 +15,9 @@ working slice and the remaining gaps; it is not a production-readiness claim.
   Supply Chain, Operations, and Settings views.
 - GitHub App client: App JWT, installation token, PR diff, tarball download,
   check run create/update, idempotent check lookup.
+- GitHub App installation/repository sync, default-branch push triggers,
+  manual repository scan API/console action, and full repository scans covering
+  secrets, SCA, license policy, SBOMs, and optional AI SAST.
 - Signed GitHub webhook intake with delivery deduplication and retryable failed
   deliveries.
 - Pull request scan job: fetch head tarball, extract with bounds, scan the diff
@@ -69,8 +72,8 @@ working slice and the remaining gaps; it is not a production-readiness claim.
 
 ## Next
 
-1. Repository onboarding and installation synchronization.
-2. Baseline comparison, new/resolved attribution, and stale-run fencing.
+1. Baseline comparison, new/resolved attribution, and stale-run fencing.
+2. Durable check/comment publication through the outbox with reconciliation.
 3. Ephemeral scanner containers instead of the worker-local Betterleaks process.
 4. Replace the fixture advisory matcher with an atomic OSV generation; add
    Syft-compatible SBOM ingestion and broader ecosystem coverage.
@@ -83,6 +86,11 @@ working slice and the remaining gaps; it is not a production-readiness claim.
 
 ## Known limitations
 
+- Full repository scans currently scan the current tree; bounded Git history
+  secret scanning and scheduled scans are not wired yet.
+- Baseline comparison and new/resolved attribution for PR scans are not
+  implemented yet.
+- Check run publication is direct rather than durable through the outbox.
 - AI SAST is advisory and has no live-model release evaluation yet.
 - The worker currently runs Betterleaks as a local process; the scanner sandbox
   container is the next isolation step.

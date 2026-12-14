@@ -158,7 +158,7 @@ func (w *worker) run(ctx context.Context, job *store.Job) {
 	case "scan.demo":
 		err = w.runDemo(jobCtx, log, job)
 	case "scan.repository":
-		err = errors.New("scan.repository is not implemented yet")
+		err = w.runRepositoryScan(jobCtx, log, job)
 	case "ai_sast":
 		err = errors.New("standalone ai_sast jobs are not implemented yet")
 	default:
@@ -844,6 +844,224 @@ func (w *worker) runDemo(ctx context.Context, log *slog.Logger, job *store.Job) 
 		URL:        strings.TrimRight(w.opts.PublicURL, "/") + "/#findings",
 		Findings:   secretCount + supply.Advisories + supply.LicenseFindings + aiFindingCount,
 		Summary:    fmt.Sprintf("Demo scan: %d secret, %d dependency, %d license, %d AI findings.", secretCount, supply.Advisories, supply.LicenseFindings, aiFindingCount),
+	})
+	return nil
+}
+
+func (w *worker) runRepositoryScan(ctx context.Context, log *slog.Logger, job *store.Job) (retErr error) {
+	if w.opts.GitHub == nil {
+		return errors.New("GitHub App is not configured")
+	}
+	if w.opts.Secrets == nil {
+		return errors.New("deterministic secrets scanner is not configured")
+	}
+	var payload jobs.ScanRepository
+	if err := json.Unmarshal(job.Payload, &payload); err != nil {
+		return fmt.Errorf("decode repository scan payload: %w", err)
+	}
+	if payload.Owner == "" || payload.Repo == "" || payload.InstallationID == 0 || payload.RepositoryID == "" || payload.OrganizationID == "" {
+		return errors.New("repository scan payload is missing repository, installation, or organization")
+	}
+	if count, err := w.st.ExpireRiskAcceptances(ctx); err != nil {
+		log.Warn("expire risk acceptances before repository scan failed", "error", err)
+	} else if count > 0 {
+		log.Info("expired finding decisions before repository scan", "count", count)
+	}
+
+	token, _, err := w.opts.GitHub.InstallationToken(ctx, payload.InstallationID)
+	if err != nil {
+		return fmt.Errorf("get installation token: %w", err)
+	}
+	commitSHA := payload.CommitSHA
+	if commitSHA == "" {
+		ref := payload.Ref
+		if ref == "" {
+			ref = "HEAD"
+		}
+		commitSHA, err = w.opts.GitHub.CommitSHA(ctx, payload.Owner, payload.Repo, ref, token)
+		if err != nil {
+			return fmt.Errorf("resolve repository revision: %w", err)
+		}
+	}
+
+	scanRunID, err := w.st.CreateScanRun(ctx, payload.OrganizationID, payload.RepositoryID, "repository", "", commitSHA)
+	if err != nil {
+		return err
+	}
+	scanStatus := "succeeded"
+	scanOutcome := "clean"
+	var scanErr string
+	defer func() {
+		if retErr != nil {
+			scanStatus = "failed"
+			scanOutcome = "error"
+			if scanErr == "" {
+				scanErr = retErr.Error()
+			}
+		}
+		if updateErr := w.st.UpdateScanRun(context.WithoutCancel(ctx), scanRunID, scanStatus, scanOutcome, []byte(`{}`), scanErr); updateErr != nil {
+			log.Error("update repository scan run failed", "error", updateErr)
+		}
+	}()
+
+	workspace := filepath.Join(w.opts.WorkspaceDir, job.ID)
+	defer os.RemoveAll(workspace)
+	if err := os.MkdirAll(workspace, 0o750); err != nil {
+		return fmt.Errorf("create workspace: %w", err)
+	}
+	tarball, err := os.CreateTemp("", "purplepanther-repo-*.tar.gz")
+	if err != nil {
+		return fmt.Errorf("create tarball temp file: %w", err)
+	}
+	tarballPath := tarball.Name()
+	defer os.Remove(tarballPath)
+	if err := w.opts.GitHub.DownloadTarball(ctx, payload.Owner, payload.Repo, commitSHA, token, tarball); err != nil {
+		tarball.Close()
+		return fmt.Errorf("download repository tarball: %w", err)
+	}
+	if err := tarball.Close(); err != nil {
+		return fmt.Errorf("close tarball: %w", err)
+	}
+	archive, err := os.Open(tarballPath)
+	if err != nil {
+		return fmt.Errorf("open tarball: %w", err)
+	}
+	extractErr := fetch.ExtractTarGz(archive, workspace, fetch.DefaultLimits)
+	archive.Close()
+	if extractErr != nil {
+		return fmt.Errorf("extract repository tarball: %w", extractErr)
+	}
+
+	secretResult, secretErr := w.opts.Secrets.Scan(ctx, scanner.Request{RepoPath: workspace, HMACKey: w.cfg.SecretHMACKey})
+	if secretErr != nil {
+		return fmt.Errorf("secrets scan: %w", secretErr)
+	}
+	secretCount := 0
+	for _, finding := range secretResult.Findings {
+		evidence, _ := json.Marshal(finding.Evidence)
+		if _, err := w.st.UpsertFinding(ctx, payload.OrganizationID, payload.RepositoryID, scanRunID, commitSHA, store.FindingRecord{
+			Engine:      "betterleaks",
+			Fingerprint: finding.Fingerprint,
+			Title:       finding.Title,
+			Description: finding.Message,
+			Severity:    finding.Severity,
+			Confidence:  finding.Confidence,
+			Path:        finding.Path,
+			StartLine:   finding.StartLine,
+			EndLine:     finding.EndLine,
+			Evidence:    evidence,
+		}); err != nil {
+			return fmt.Errorf("store secret finding: %w", err)
+		}
+		secretCount++
+	}
+	if secretCount > 0 {
+		scanOutcome = "findings"
+	}
+	coverageComplete := secretResult.Outcome == scanner.OutcomeSuccess
+	if !coverageComplete {
+		scanOutcome = "incomplete"
+	}
+
+	supply, supplyErr := w.runSupplyChain(ctx, log, payload.OrganizationID, payload.RepositoryID, scanRunID, commitSHA, workspace)
+	aiFindingCount := 0
+	if supplyErr != nil {
+		log.Error("repository supply chain analysis failed", "error", supplyErr)
+		scanOutcome = "incomplete"
+		coverageComplete = false
+	} else {
+		if supply.Advisories+supply.LicenseFindings > 0 || secretCount > 0 {
+			scanOutcome = "findings"
+		}
+		if !supply.CoverageComplete {
+			log.Warn("repository supply chain coverage incomplete", "limitations", supply.Limitations)
+			scanOutcome = "incomplete"
+			coverageComplete = false
+		}
+	}
+
+	if aiRuntime := w.aiRuntime(ctx, payload.OrganizationID); aiRuntime != nil {
+		guidance, guidanceErr := w.st.EffectiveReviewGuidance(ctx, payload.OrganizationID, payload.RepositoryID)
+		if guidanceErr != nil {
+			log.Warn("load repository review guidance failed", "error", guidanceErr)
+		}
+		aiRunID, runErr := w.st.CreateAIRun(ctx, scanRunID, aiRuntime.Provider, aiRuntime.Model, "sast-discovery+verification", "v2", "")
+		if runErr != nil {
+			log.Error("create repository AI run failed", "error", runErr)
+		}
+		aiResult, aiErr := aiRuntime.Analyzer.Analyze(ctx, aisast.Request{
+			RepoRoot:           workspace,
+			Revision:           commitSHA,
+			ReviewFocus:        guidance.ReviewFocus,
+			ReviewInstructions: guidance.ReviewInstructions,
+			IgnoreInstructions: guidance.IgnoreInstructions,
+			IgnoredPaths:       guidance.IgnoredPaths,
+		})
+		if aiRunID != "" {
+			status := "succeeded"
+			message := ""
+			if aiErr != nil {
+				status = "failed"
+				message = aiErr.Error()
+			}
+			_ = w.st.FinishAIRun(ctx, aiRunID, status, message, aiResult.InputTokens, aiResult.OutputTokens, w.aiCost(aiResult.InputTokens, aiResult.OutputTokens))
+		}
+		if aiErr != nil {
+			log.Warn("repository AI analysis unavailable", "error", aiErr)
+		} else {
+			for _, finding := range aiResult.Findings {
+				evidence, _ := json.Marshal(map[string]any{
+					"evidence_digest": digest(finding.Evidence),
+					"exploitability":  finding.Exploitability,
+					"limitations":     aiResult.Limitations,
+				})
+				if _, err := w.st.UpsertFinding(ctx, payload.OrganizationID, payload.RepositoryID, scanRunID, commitSHA, store.FindingRecord{
+					Engine:      "ai_sast",
+					Fingerprint: aiFingerprint(finding),
+					Title:       finding.Title,
+					Description: finding.Description,
+					Severity:    finding.Severity,
+					Confidence:  finding.Confidence,
+					CWE:         finding.CWE,
+					Path:        finding.Path,
+					StartLine:   finding.StartLine,
+					EndLine:     finding.EndLine,
+					Evidence:    evidence,
+				}); err != nil {
+					log.Error("store repository AI finding failed", "error", err)
+					continue
+				}
+				aiFindingCount++
+				scanOutcome = "findings"
+			}
+		}
+	}
+	if coverageComplete {
+		if count, err := w.st.ReconcileFindings(ctx, payload.RepositoryID, scanRunID, []string{"betterleaks", "sca", "license"}); err != nil {
+			log.Error("reconcile repository findings failed", "error", err)
+		} else if count > 0 {
+			log.Info("marked unobserved deterministic findings remediated", "count", count)
+		}
+	}
+
+	findingCount := secretCount + supply.Advisories + supply.LicenseFindings + aiFindingCount
+	log.Info("repository scan complete",
+		"repository", payload.Owner+"/"+payload.Repo,
+		"revision", commitSHA,
+		"secrets", secretCount,
+		"advisories", supply.Advisories,
+		"licenses", supply.LicenseFindings,
+		"ai", aiFindingCount,
+		"coverage_complete", coverageComplete,
+	)
+	w.sendNotification(ctx, log, notify.Event{
+		Type:       "repository_scan",
+		Repository: payload.Owner + "/" + payload.Repo,
+		Revision:   commitSHA,
+		ScanRunID:  scanRunID,
+		URL:        strings.TrimRight(w.opts.PublicURL, "/") + "/#findings",
+		Findings:   findingCount,
+		Summary:    fmt.Sprintf("Repository scan: %d secret, %d dependency, %d license, %d AI findings.", secretCount, supply.Advisories, supply.LicenseFindings, aiFindingCount),
 	})
 	return nil
 }

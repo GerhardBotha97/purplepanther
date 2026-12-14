@@ -2,6 +2,8 @@ package github
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -110,5 +112,89 @@ func TestPullRequestDiff(t *testing.T) {
 	}
 	if !strings.Contains(diff, "diff --git") {
 		t.Fatalf("unexpected diff: %q", diff)
+	}
+}
+
+func testAppClient(t *testing.T, server *httptest.Server) *Client {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := testClient(server)
+	client.AppID = 42
+	client.key = key
+	return client
+}
+
+func TestListInstallations(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/app/installations" {
+			t.Errorf("unexpected path: %s", r.URL.Path)
+		}
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+			t.Errorf("missing app JWT")
+		}
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{"id": 99, "account": map[string]string{"login": "acme", "type": "Organization"}},
+		})
+	}))
+	defer server.Close()
+
+	installations, err := testAppClient(t, server).ListInstallations(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(installations) != 1 || installations[0].ID != 99 || installations[0].Account.Login != "acme" {
+		t.Fatalf("unexpected installations: %+v", installations)
+	}
+}
+
+func TestListInstallationRepositories(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/99/access_tokens":
+			_ = json.NewEncoder(w).Encode(map[string]any{"token": "install-token", "expires_at": "2026-12-14T00:00:00Z"})
+		case r.Method == http.MethodGet && r.URL.Path == "/installation/repositories":
+			if r.Header.Get("Authorization") != "Bearer install-token" {
+				t.Errorf("unexpected token: %q", r.Header.Get("Authorization"))
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"total_count": 1,
+				"repositories": []map[string]any{{
+					"id": 7, "name": "repo", "full_name": "acme/repo", "default_branch": "main",
+					"owner": map[string]string{"login": "acme"},
+				}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	repos, err := testAppClient(t, server).ListInstallationRepositories(context.Background(), 99)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(repos) != 1 || repos[0].FullName != "acme/repo" || repos[0].Owner.Login != "acme" {
+		t.Fatalf("unexpected repositories: %+v", repos)
+	}
+}
+
+func TestCommitSHA(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/o/r/commits/main" {
+			t.Errorf("unexpected path: %s", r.URL.Path)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"sha": "abc123"})
+	}))
+	defer server.Close()
+
+	sha, err := testClient(server).CommitSHA(context.Background(), "o", "r", "main", "token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sha != "abc123" {
+		t.Fatalf("unexpected sha: %q", sha)
 	}
 }

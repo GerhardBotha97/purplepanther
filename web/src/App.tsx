@@ -228,6 +228,7 @@ type AppSettings = {
   auth_mode: string;
   role: Role;
   oidc_configured: boolean;
+  github_configured?: boolean;
   enforcement: boolean;
   ai_configured: boolean;
   ai_source?: "none" | "environment" | "organization";
@@ -615,6 +616,8 @@ function App() {
   const [error, setError] = useState("");
   const [toast, setToast] = useState("");
   const [demoRunning, setDemoRunning] = useState(false);
+  const [syncingGitHub, setSyncingGitHub] = useState(false);
+  const [scanningRepository, setScanningRepository] = useState<string | null>(null);
 
   const canMaintain = roleRank(principal?.role) >= 2;
   const canAdmin = roleRank(principal?.role) >= 3;
@@ -719,6 +722,36 @@ function App() {
       setLoading(false);
     }
   }, [bootstrap, loadData, principal]);
+
+  const syncGitHub = useCallback(async () => {
+    if (!canAdmin) return;
+    setSyncingGitHub(true);
+    setError("");
+    try {
+      const result = await api<{ installations: number; repositories: number; warnings?: string[] }>("/api/v1/integrations/github/sync", { method: "POST" });
+      notify(`Synced ${result.installations} installation(s) and ${result.repositories} repositories`);
+      await refresh();
+    } catch (cause) {
+      notify(cause instanceof Error ? cause.message : "GitHub sync failed");
+    } finally {
+      setSyncingGitHub(false);
+    }
+  }, [canAdmin, notify, refresh]);
+
+  const scanRepository = useCallback(async (repository: Repository) => {
+    if (!canMaintain) return;
+    setScanningRepository(repository.id);
+    setError("");
+    try {
+      const result = await api<{ job_id: string; status: string }>(`/api/v1/repositories/${repository.id}/scan`, { method: "POST" });
+      notify(result.status === "already_queued" ? "A scan is already queued for this repository" : "Repository scan queued");
+      await refresh();
+    } catch (cause) {
+      notify(cause instanceof Error ? cause.message : "Unable to start repository scan");
+    } finally {
+      setScanningRepository(null);
+    }
+  }, [canMaintain, notify, refresh]);
 
   const runDemo = useCallback(async () => {
     if (!canMaintain) return;
@@ -902,6 +935,13 @@ function App() {
         {page === "repositories" ? (
           <RepositoriesPage
             repositories={repositories}
+            canAdmin={canAdmin}
+            canMaintain={canMaintain}
+            githubConfigured={!!settings?.github_configured}
+            syncing={syncingGitHub}
+            scanningId={scanningRepository}
+            onSync={() => void syncGitHub()}
+            onScan={(repository) => void scanRepository(repository)}
             onSelect={(repository) => {
               setSelectedRepository(repository);
               setPage("repository");
@@ -914,6 +954,10 @@ function App() {
             findings={findings.filter((finding) => finding.repository_id === selectedRepository.id)}
             scanRuns={scanRuns.filter((run) => run.repository_id === selectedRepository.id)}
             canAdmin={canAdmin}
+            canMaintain={canMaintain}
+            githubConfigured={!!settings?.github_configured}
+            scanning={scanningRepository === selectedRepository.id}
+            onScan={() => void scanRepository(selectedRepository)}
             onBack={() => setPage("repositories")}
             onSelectFinding={setSelectedFinding}
             onChanged={() => void refresh()}
@@ -1322,6 +1366,10 @@ function RepositoryDetailPage({
   findings,
   scanRuns,
   canAdmin,
+  canMaintain,
+  githubConfigured,
+  scanning,
+  onScan,
   onBack,
   onSelectFinding,
   onChanged,
@@ -1331,6 +1379,10 @@ function RepositoryDetailPage({
   findings: Finding[];
   scanRuns: ScanRun[];
   canAdmin: boolean;
+  canMaintain: boolean;
+  githubConfigured: boolean;
+  scanning: boolean;
+  onScan: () => void;
   onBack: () => void;
   onSelectFinding: (id: string) => void;
   onChanged: () => void;
@@ -1398,6 +1450,12 @@ function RepositoryDetailPage({
               <p>{repository.private ? "Private" : "Public"} · default branch {repository.default_branch} · {repository.id.slice(0, 8)}</p>
             </div>
           </div>
+          {canMaintain ? (
+            <button className="button" onClick={onScan} disabled={scanning || !githubConfigured || repository.archived}>
+              <Play size={14} />
+              {scanning ? "Queuing..." : "Scan repository"}
+            </button>
+          ) : null}
         </div>
         <div className="metrics compact-metrics">
           <MetricCard icon={ShieldAlert} label="Findings" value={detail?.findings ?? findings.length} tone="rose" />
@@ -1472,36 +1530,76 @@ function RepositoryDetailPage({
   );
 }
 
-function RepositoriesPage({ repositories, onSelect }: { repositories: Repository[]; onSelect: (repository: Repository) => void }) {
+function RepositoriesPage({
+  repositories,
+  canAdmin,
+  canMaintain,
+  githubConfigured,
+  syncing,
+  scanningId,
+  onSync,
+  onScan,
+  onSelect,
+}: {
+  repositories: Repository[];
+  canAdmin: boolean;
+  canMaintain: boolean;
+  githubConfigured: boolean;
+  syncing: boolean;
+  scanningId: string | null;
+  onSync: () => void;
+  onScan: (repository: Repository) => void;
+  onSelect: (repository: Repository) => void;
+}) {
   return (
     <section className="panel">
-      <PanelHeading title="Connected repositories" subtitle="Repository access is scoped by the GitHub App installation and API token." />
+      <PanelHeading
+        title="Connected repositories"
+        subtitle="Repository access is scoped by the GitHub App installation and API token."
+        action={canAdmin ? (
+          <button className="button secondary" onClick={onSync} disabled={syncing || !githubConfigured}>
+            <RefreshCw size={14} className={syncing ? "spin" : ""} />
+            {syncing ? "Syncing..." : "Sync GitHub"}
+          </button>
+        ) : undefined}
+      />
+      {!githubConfigured ? (
+        <div className="readonly-banner"><Lock size={15} /> GitHub App is not configured. Set PURPLEPANTHER_GITHUB_* to sync installed repositories.</div>
+      ) : null}
       {repositories.length === 0 ? (
-        <EmptyPanel icon={FolderGit2} title="No repositories yet" body="Install the GitHub App or run the demo scan to create a repository record." />
+        <EmptyPanel icon={FolderGit2} title="No repositories yet" body="Install the GitHub App and sync repositories, or run the demo scan to create a repository record." />
       ) : (
         <div className="repo-grid">
           {repositories.map((repository) => (
-            <article
-              className="repo-card clickable-card"
-              key={repository.id}
-              role="button"
-              tabIndex={0}
-              onClick={() => onSelect(repository)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" || event.key === " ") onSelect(repository);
-              }}
-            >
+            <article className="repo-card" key={repository.id}>
               <div className="repo-card-top">
                 <span className="repo-icon"><FolderGit2 size={17} /></span>
                 <span className={repository.private ? "chip chip-muted" : "chip chip-soft"}>
                   {repository.private ? "Private" : "Public"}
                 </span>
               </div>
-              <strong>{repository.full_name}</strong>
+              <button type="button" className="repo-title-button" onClick={() => onSelect(repository)}>
+                {repository.full_name}
+              </button>
               <small>Default branch · {repository.default_branch}</small>
               <div className="repo-card-foot">
                 <span className="mono">{repository.id.slice(0, 8)}</span>
-                <span className={repository.archived ? "status-dot muted" : "status-dot"}>{repository.archived ? "Archived" : "Active"}</span>
+                <div className="repo-card-actions">
+                  {canMaintain ? (
+                    <button
+                      type="button"
+                      className="button secondary compact-button"
+                      onClick={() => onScan(repository)}
+                      disabled={!githubConfigured || repository.archived || scanningId === repository.id}
+                    >
+                      <Play size={12} />
+                      {scanningId === repository.id ? "Queuing" : "Scan"}
+                    </button>
+                  ) : null}
+                  <button type="button" className="text-button" onClick={() => onSelect(repository)}>
+                    Open
+                  </button>
+                </div>
               </div>
             </article>
           ))}

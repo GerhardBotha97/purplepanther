@@ -454,6 +454,34 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
         '200': { description: Repository detail with counts }
+  /api/v1/repositories/{id}/scan:
+    post:
+      tags: [scans]
+      description: Maintainer-only. Queues a full repository scan of the default branch using the GitHub App installation.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202': { description: Scan queued or already queued }
+        '409': { description: Repository is archived }
+        '503': { description: GitHub App is not configured }
+  /api/v1/integrations/github:
+    get:
+      tags: [operations]
+      description: Admin-only. Lists synchronized GitHub App installations.
+      responses:
+        '200': { description: GitHub integration status }
+        '403': { description: Admin role required }
+  /api/v1/integrations/github/sync:
+    post:
+      tags: [operations]
+      description: Admin-only. Synchronizes App installations and repositories from GitHub.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200': { description: Installations and repositories synchronized }
+        '502': { description: GitHub API failure }
+        '503': { description: GitHub App is not configured }
   /api/v1/repositories/{id}/settings:
     get:
       tags: [repositories]

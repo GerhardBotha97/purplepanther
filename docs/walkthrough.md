@@ -59,7 +59,11 @@ detector's original severity, survive later scans, and are recorded in the audit
 log. Use **Use detected severity** to remove an override.
 
 Open a repository card to edit its enforcement, severity threshold, and denied
-license policy (admin only) and to see its findings and scan history.
+license policy (admin only) and to see its findings and scan history. Admins can
+use **Sync GitHub** on the Repositories page to synchronize App installations and
+repositories. Maintainers can use **Scan** or **Scan repository** to queue a full
+repository scan of the default branch. Default-branch pushes also queue full
+repository scans when the GitHub webhook is configured.
 
 Administrators can configure a model endpoint in **Settings → AI model
 provider**. Choose a preset (OpenAI, Anthropic, OpenRouter, Ollama, OpenCode

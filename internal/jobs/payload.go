@@ -16,6 +16,17 @@ type ScanPullRequest struct {
 	Action         string `json:"action"`
 }
 
+// ScanRepository requests a full repository scan.
+type ScanRepository struct {
+	OrganizationID string `json:"organization_id"`
+	RepositoryID   string `json:"repository_id"`
+	InstallationID int64  `json:"installation_id"`
+	Owner          string `json:"owner"`
+	Repo           string `json:"repo"`
+	Ref            string `json:"ref,omitempty"`
+	CommitSHA      string `json:"commit_sha,omitempty"`
+}
+
 // ScanDemo requests a local demo scan without GitHub integration.
 type ScanDemo struct {
 	OrganizationID string `json:"organization_id"`

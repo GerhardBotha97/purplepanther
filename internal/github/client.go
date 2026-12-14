@@ -81,6 +81,106 @@ func (c *Client) InstallationToken(ctx context.Context, installationID int64) (s
 	return decoded.Token, decoded.ExpiresAt, nil
 }
 
+// Installation is a GitHub App installation.
+type Installation struct {
+	ID          int64      `json:"id"`
+	SuspendedAt *time.Time `json:"suspended_at,omitempty"`
+	Account     struct {
+		Login string `json:"login"`
+		Type  string `json:"type"`
+	} `json:"account"`
+}
+
+// ListInstallations lists every installation of the App.
+func (c *Client) ListInstallations(ctx context.Context) ([]Installation, error) {
+	jwt, err := c.appJWT(time.Now())
+	if err != nil {
+		return nil, err
+	}
+	var all []Installation
+	for page := 1; page <= 20; page++ {
+		path := fmt.Sprintf("/app/installations?per_page=100&page=%d", page)
+		resp, err := c.do(ctx, http.MethodGet, path, nil, jwt, "")
+		if err != nil {
+			return nil, err
+		}
+		var batch []Installation
+		decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&batch)
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			err := apiError(resp)
+			resp.Body.Close()
+			return nil, err
+		}
+		resp.Body.Close()
+		if decodeErr != nil {
+			return nil, fmt.Errorf("decode installations: %w", decodeErr)
+		}
+		all = append(all, batch...)
+		if len(batch) < 100 {
+			break
+		}
+	}
+	return all, nil
+}
+
+// ListInstallationRepositories lists repositories accessible to an installation.
+func (c *Client) ListInstallationRepositories(ctx context.Context, installationID int64) ([]Repository, error) {
+	token, _, err := c.InstallationToken(ctx, installationID)
+	if err != nil {
+		return nil, err
+	}
+	var all []Repository
+	for page := 1; page <= 20; page++ {
+		path := fmt.Sprintf("/installation/repositories?per_page=100&page=%d", page)
+		resp, err := c.do(ctx, http.MethodGet, path, nil, token, "")
+		if err != nil {
+			return nil, err
+		}
+		var decoded struct {
+			TotalCount   int          `json:"total_count"`
+			Repositories []Repository `json:"repositories"`
+		}
+		decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&decoded)
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			err := apiError(resp)
+			resp.Body.Close()
+			return nil, err
+		}
+		resp.Body.Close()
+		if decodeErr != nil {
+			return nil, fmt.Errorf("decode installation repositories: %w", decodeErr)
+		}
+		all = append(all, decoded.Repositories...)
+		if len(decoded.Repositories) < 100 || (decoded.TotalCount > 0 && len(all) >= decoded.TotalCount) {
+			break
+		}
+	}
+	return all, nil
+}
+
+// CommitSHA resolves a branch, tag, or commit reference to a commit SHA.
+func (c *Client) CommitSHA(ctx context.Context, owner, repo, ref, token string) (string, error) {
+	path := fmt.Sprintf("/repos/%s/%s/commits/%s", url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(ref))
+	resp, err := c.do(ctx, http.MethodGet, path, nil, token, "")
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", apiError(resp)
+	}
+	var decoded struct {
+		SHA string `json:"sha"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&decoded); err != nil {
+		return "", fmt.Errorf("decode commit: %w", err)
+	}
+	if decoded.SHA == "" {
+		return "", fmt.Errorf("GitHub returned an empty commit SHA")
+	}
+	return decoded.SHA, nil
+}
+
 // PullRequestDiff returns the unified diff for a pull request.
 func (c *Client) PullRequestDiff(ctx context.Context, owner, repo string, number int, token string) (string, error) {
 	path := fmt.Sprintf("/repos/%s/%s/pulls/%d", url.PathEscape(owner), url.PathEscape(repo), number)

@@ -80,6 +80,58 @@ func ParsePullRequestEvent(body []byte) (PullRequestEvent, error) {
 	return event, nil
 }
 
+// PushEvent is the subset of a push webhook payload PurplePanther uses.
+type PushEvent struct {
+	Ref          string     `json:"ref"`
+	Before       string     `json:"before"`
+	After        string     `json:"after"`
+	Deleted      bool       `json:"deleted"`
+	Repository   Repository `json:"repository"`
+	Installation struct {
+		ID      int64 `json:"id"`
+		Account struct {
+			Login string `json:"login"`
+			Type  string `json:"type"`
+		} `json:"account"`
+	} `json:"installation"`
+}
+
+// ParsePushEvent decodes a push event.
+func ParsePushEvent(body []byte) (PushEvent, error) {
+	var event PushEvent
+	if err := json.Unmarshal(body, &event); err != nil {
+		return PushEvent{}, fmt.Errorf("decode push event: %w", err)
+	}
+	if event.Repository.FullName == "" || event.Installation.ID == 0 || event.After == "" {
+		return PushEvent{}, fmt.Errorf("push event is missing required fields")
+	}
+	return event, nil
+}
+
+// InstallationEvent is the subset of an installation webhook payload.
+type InstallationEvent struct {
+	Action       string `json:"action"`
+	Installation struct {
+		ID      int64 `json:"id"`
+		Account struct {
+			Login string `json:"login"`
+			Type  string `json:"type"`
+		} `json:"account"`
+	} `json:"installation"`
+}
+
+// ParseInstallationEvent decodes an installation event.
+func ParseInstallationEvent(body []byte) (InstallationEvent, error) {
+	var event InstallationEvent
+	if err := json.Unmarshal(body, &event); err != nil {
+		return InstallationEvent{}, fmt.Errorf("decode installation event: %w", err)
+	}
+	if event.Installation.ID == 0 || event.Action == "" {
+		return InstallationEvent{}, fmt.Errorf("installation event is missing required fields")
+	}
+	return event, nil
+}
+
 // IsScannableAction reports whether the PR action should start a scan.
 func IsScannableAction(action string) bool {
 	switch action {

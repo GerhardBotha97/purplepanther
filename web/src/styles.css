@@ -456,6 +456,12 @@ p { color: var(--muted); line-height: 1.5; }
 .repo-card-top { display: flex; justify-content: space-between; align-items: center; }
 .repo-icon { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 9px; background: rgba(167, 139, 250, 0.1); color: var(--accent); }
 .repo-card strong { font-size: 14px; }
+.repo-title-button { border: 0; background: transparent; color: var(--text); font: inherit; font-weight: 700; font-size: 14px; text-align: left; padding: 0; cursor: pointer; }
+.repo-title-button:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.repo-title-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 3px; }
+.repo-card-actions { display: flex; align-items: center; gap: 8px; }
+.button.compact-button { padding: 6px 9px; font-size: 11px; }
+.repo-detail-head > .button { justify-self: start; }
 .repo-card small { color: var(--muted); font-size: 11px; }
 .repo-card-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; color: var(--muted); font-size: 11px; }
 .status-dot { display: inline-flex; align-items: center; gap: 6px; }

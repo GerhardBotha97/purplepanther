@@ -66,6 +66,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/overview", s.requireRole(auth.RoleViewer, s.overview))
 	mux.HandleFunc("GET /api/v1/repositories", s.requireRole(auth.RoleViewer, s.repositories))
 	mux.HandleFunc("GET /api/v1/repositories/{id}", s.requireRole(auth.RoleViewer, s.repositoryDetail))
+	mux.HandleFunc("POST /api/v1/repositories/{id}/scan", s.requireRole(auth.RoleMaintainer, s.enqueueRepositoryScan))
+	mux.HandleFunc("GET /api/v1/integrations/github", s.requireRole(auth.RoleAdmin, s.githubIntegration))
+	mux.HandleFunc("POST /api/v1/integrations/github/sync", s.requireRole(auth.RoleAdmin, s.syncGitHubIntegration))
 	mux.HandleFunc("GET /api/v1/repositories/{id}/settings", s.requireRole(auth.RoleViewer, s.repositorySettings))
 	mux.HandleFunc("PUT /api/v1/repositories/{id}/settings", s.requireRole(auth.RoleAdmin, s.updateRepositorySettings))
 	mux.HandleFunc("GET /api/v1/findings", s.requireRole(auth.RoleViewer, s.findings))
@@ -534,6 +537,137 @@ func (s *Server) repositories(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"repositories": out})
 }
 
+func (s *Server) githubIntegration(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	installations, err := s.store.ListInstallations(ctx)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "installations unavailable"})
+		return
+	}
+	if installations == nil {
+		installations = []store.Installation{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"configured":    s.github != nil,
+		"installations": installations,
+	})
+}
+
+func (s *Server) syncGitHubIntegration(w http.ResponseWriter, r *http.Request) {
+	if s.github == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "GitHub App is not configured"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	orgID, err := s.store.DefaultOrganizationID(ctx)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "organization unavailable"})
+		return
+	}
+	installations, err := s.github.ListInstallations(ctx)
+	if err != nil {
+		s.log.Error("list GitHub installations failed", "error", err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	repoCount := 0
+	var warnings []string
+	for _, installation := range installations {
+		localInstallationID, err := s.store.UpsertInstallation(ctx, orgID, installation.ID, installation.Account.Login, installation.Account.Type)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("installation %d: %v", installation.ID, err))
+			continue
+		}
+		repos, err := s.github.ListInstallationRepositories(ctx, installation.ID)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("installation %d repositories: %v", installation.ID, err))
+			continue
+		}
+		for _, repo := range repos {
+			owner := repo.Owner.Login
+			name := repo.Name
+			if owner == "" || name == "" {
+				if parts := strings.SplitN(repo.FullName, "/", 2); len(parts) == 2 {
+					owner, name = parts[0], parts[1]
+				}
+			}
+			if owner == "" || name == "" || repo.FullName == "" {
+				continue
+			}
+			if _, err := s.store.UpsertRepository(ctx, orgID, localInstallationID, repo.ID, owner, name, repo.FullName, repo.DefaultBranch, repo.Private, repo.Archived); err != nil {
+				warnings = append(warnings, fmt.Sprintf("%s: %v", repo.FullName, err))
+				continue
+			}
+			repoCount++
+		}
+	}
+	principal, _ := auth.FromContext(r.Context())
+	_ = s.store.RecordAuditEvent(ctx, orgID, principal.ID, "github.sync", "", map[string]any{
+		"installations": len(installations),
+		"repositories":  repoCount,
+		"warnings":      len(warnings),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"installations": len(installations),
+		"repositories":  repoCount,
+		"warnings":      warnings,
+	})
+}
+
+func (s *Server) enqueueRepositoryScan(w http.ResponseWriter, r *http.Request) {
+	if s.github == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "GitHub App is not configured"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	repoID := r.PathValue("id")
+	principal, _ := auth.FromContext(r.Context())
+	if !principal.CanRepo(repoID) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "repository not found"})
+		return
+	}
+	target, err := s.store.GetRepositoryTarget(ctx, repoID)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "repository not found"})
+		return
+	}
+	if target.Archived {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "repository is archived"})
+		return
+	}
+	payload, err := json.Marshal(jobs.ScanRepository{
+		OrganizationID: target.OrganizationID,
+		RepositoryID:   target.ID,
+		InstallationID: target.InstallationID,
+		Owner:          target.Owner,
+		Repo:           target.Name,
+		Ref:            target.DefaultBranch,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "job payload failed"})
+		return
+	}
+	dedupe := fmt.Sprintf("repo-scan:%s:%s", target.ID, target.DefaultBranch)
+	jobID, err := s.store.EnqueueJob(ctx, "scan.repository", payload, dedupe)
+	if err != nil {
+		s.log.Error("enqueue repository scan failed", "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "enqueue failed"})
+		return
+	}
+	status := "enqueued"
+	if jobID == "" {
+		status = "already_queued"
+	}
+	_ = s.store.RecordAuditEvent(ctx, target.OrganizationID, principal.ID, "repository.scan_requested", target.ID, map[string]any{
+		"ref":    target.DefaultBranch,
+		"status": status,
+	})
+	writeJSON(w, http.StatusAccepted, map[string]any{"job_id": jobID, "status": status})
+}
+
 func (s *Server) repositoryDetail(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
@@ -872,6 +1006,7 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		"auth_mode":                principal.AuthType,
 		"role":                     principal.Role,
 		"oidc_configured":          false,
+		"github_configured":        s.github != nil,
 		"enforcement":              s.cfg.Enforce,
 		"ai_configured":            aiConfigured,
 		"ai_source":                aiSource,
@@ -1400,6 +1535,111 @@ func (s *Server) githubWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if eventName == "push" {
+		event, err := github.ParsePushEvent(body)
+		if err != nil {
+			mark("failed", err.Error())
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid push event"})
+			return
+		}
+		if event.Deleted || event.After == strings.Repeat("0", 40) || event.Ref != "refs/heads/"+event.Repository.DefaultBranch {
+			mark("ignored", "non-default or deleted push")
+			writeJSON(w, http.StatusAccepted, map[string]string{"status": "ignored"})
+			return
+		}
+		orgID, err := s.store.DefaultOrganizationID(ctx)
+		if err != nil {
+			mark("failed", err.Error())
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "organization unavailable"})
+			return
+		}
+		installationID, err := s.store.UpsertInstallation(ctx, orgID, event.Installation.ID, event.Installation.Account.Login, event.Installation.Account.Type)
+		if err != nil {
+			mark("failed", err.Error())
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "installation storage failed"})
+			return
+		}
+		owner := event.Repository.Owner.Login
+		name := event.Repository.Name
+		if owner == "" || name == "" {
+			if parts := strings.SplitN(event.Repository.FullName, "/", 2); len(parts) == 2 {
+				owner, name = parts[0], parts[1]
+			}
+		}
+		repositoryID, err := s.store.UpsertRepository(ctx, orgID, installationID, event.Repository.ID, owner, name, event.Repository.FullName, event.Repository.DefaultBranch, event.Repository.Private, event.Repository.Archived)
+		if err != nil {
+			mark("failed", err.Error())
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "repository storage failed"})
+			return
+		}
+		payload, err := json.Marshal(jobs.ScanRepository{
+			OrganizationID: orgID,
+			RepositoryID:   repositoryID,
+			InstallationID: event.Installation.ID,
+			Owner:          owner,
+			Repo:           name,
+			Ref:            event.Repository.DefaultBranch,
+			CommitSHA:      event.After,
+		})
+		if err != nil {
+			mark("failed", err.Error())
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "job payload failed"})
+			return
+		}
+		dedupe := fmt.Sprintf("repo-scan:%s:%s", repositoryID, event.After)
+		jobID, err := s.store.EnqueueJob(ctx, "scan.repository", payload, dedupe)
+		if err != nil {
+			mark("failed", err.Error())
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "enqueue failed"})
+			return
+		}
+		mark("enqueued", "")
+		writeJSON(w, http.StatusAccepted, map[string]string{"status": "enqueued", "job_id": jobID})
+		return
+	}
+	if eventName == "installation" {
+		event, err := github.ParseInstallationEvent(body)
+		if err != nil {
+			mark("failed", err.Error())
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid installation event"})
+			return
+		}
+		switch event.Action {
+		case "suspend", "deleted":
+			if err := s.store.SetInstallationSuspended(ctx, event.Installation.ID, true); err != nil {
+				mark("failed", err.Error())
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "installation update failed"})
+				return
+			}
+			mark("processed", "")
+		case "unsuspend":
+			if err := s.store.SetInstallationSuspended(ctx, event.Installation.ID, false); err != nil {
+				mark("failed", err.Error())
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "installation update failed"})
+				return
+			}
+			mark("processed", "")
+		case "created":
+			orgID, err := s.store.DefaultOrganizationID(ctx)
+			if err != nil {
+				mark("failed", err.Error())
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "organization unavailable"})
+				return
+			}
+			if _, err := s.store.UpsertInstallation(ctx, orgID, event.Installation.ID, event.Installation.Account.Login, event.Installation.Account.Type); err != nil {
+				mark("failed", err.Error())
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "installation storage failed"})
+				return
+			}
+			mark("processed", "")
+		default:
+			mark("ignored", "unsupported installation action")
+			writeJSON(w, http.StatusAccepted, map[string]string{"status": "ignored"})
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]string{"status": "processed"})
+		return
+	}
 	if eventName != "pull_request" {
 		mark("ignored", "unsupported event")
 		writeJSON(w, http.StatusAccepted, map[string]string{"status": "ignored"})
