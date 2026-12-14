@@ -10,14 +10,44 @@ Repository permissions:
 
 - **Contents:** read
 - **Metadata:** read
-- **Pull requests:** write (review comments and PR context)
+- **Pull requests:** read
 - **Checks:** write
 
 Subscribe to events:
 
 - **Pull request**
+- **Push**
 - **Installation**
 - **Installation repositories**
+
+## Headless-friendly manifest setup
+
+GitHub requires an account owner to approve App creation and installation in a
+browser. Everything else can be automated with the manifest helper:
+
+```sh
+node scripts/setup-github-app.mjs
+```
+
+Open the printed `http://localhost:8765` URL, continue to GitHub, and approve
+the App. The helper exchanges the manifest code for the App ID, private key, and
+webhook secret, then writes:
+
+- `secrets/github-app.pem`
+- `PURPLEPANTHER_GITHUB_APP_ID` in `.env`
+- `PURPLEPANTHER_GITHUB_PRIVATE_KEY_FILE=/run/secrets/github-app.pem`
+- `PURPLEPANTHER_GITHUB_WEBHOOK_SECRET` in `.env`
+
+For an organization-owned App:
+
+```sh
+node scripts/setup-github-app.mjs --owner my-org --public-url https://purplepanther.example.com
+```
+
+After creating the App, install it from the link shown by the helper, restart
+the stack, and run **Sync GitHub** on the Repositories page. Use a public tunnel
+or production URL for automatic webhooks; localhost cannot receive GitHub
+webhooks.
 
 ## Webhook
 
