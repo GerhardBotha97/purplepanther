@@ -1,0 +1,93 @@
+# Ecosystem architecture
+
+PurplePanther is an ecosystem-agnostic dependency security platform. AI
+reasoning, planning, remediation, validation, and governance are shared across
+ecosystems; package managers, languages, frameworks, build systems, test
+frameworks, and scanners plug into that core through adapters.
+
+## Adapter types
+
+| Adapter | Responsibility |
+| --- | --- |
+| Package manager | Detect/discover projects, extract dependencies, graph, constraints, upgrades, overrides, resolve, install, verify, SBOM |
+| Language | Source analysis, syntax, API usage, and language-specific reasoning |
+| Framework | Architectural conventions, migrations, compatibility, and risky patterns |
+| Build system | Compilation, packaging, artifact generation, and worker requirements |
+| Test framework | Test discovery, execution, coverage, and result interpretation |
+| Security scanner | Vulnerability detection and independent validation |
+
+Package-manager adapters advertise only the capabilities they implement. The
+standard contract is:
+
+`detect`, `discover`, `extract_dependencies`, `build_dependency_graph`,
+`get_available_versions`, `evaluate_constraints`, `simulate_upgrade`,
+`apply_upgrade`, `apply_override`, `resolve`, `install`, `verify`, and
+`generate_sbom`.
+
+## Support maturity
+
+| Level | Meaning |
+| --- | --- |
+| 0 | Planned / catalogued |
+| 1 | Discovery — manifests, lockfiles, languages, projects, workspaces |
+| 2 | Intelligence — normalized inventory, package identities, advisory matching |
+| 3 | Planning — remediation strategy and compatibility simulation |
+| 4 | Remediation — execution of upgrades, overrides, and compatibility repairs |
+| 5 | Verified remediation — tests/builds, independent validation, PR/MR creation |
+
+Levels are reported honestly per adapter in the console at **Supply Chain →
+Ecosystems**.
+
+## Implemented foundation
+
+- Adapter registry with package managers, languages, frameworks, workers, test
+  frameworks, and scanners.
+- Non-executing repository discovery for polyglot repositories:
+  - package managers and lockfiles
+  - languages
+  - framework detection
+  - build and test tooling
+  - project boundaries and workspace declarations
+  - container, Terraform, and GitHub Actions manifests
+- Repository profiles stored per scan run and shown on repository detail.
+- Universal package identity via Package URL (PURL) for normalized inventory.
+- Existing inventory extraction for npm `package-lock.json`, Python
+  `requirements.txt`, Go Modules `go.mod`, and Rust `Cargo.lock`, plus SBOM
+  generation.
+
+## P0/P1 ecosystem plan
+
+P0 package managers: npm, pnpm, Yarn, Bun, pip, Poetry, uv, Pipenv, Go Modules,
+Maven, Gradle, NuGet, Cargo.
+
+P1 package managers: RubyGems/Bundler, Composer, Conan, vcpkg, Swift Package
+Manager, CocoaPods, Pub, Mix/Hex, sbt.
+
+P2 inputs include container images, Terraform providers, and GitHub Actions
+dependencies.
+
+Discovery is implemented for the catalogued package managers. Inventory
+extraction is currently implemented for the four level-2 ecosystems above;
+additional extraction, planning, and remediation adapters are the next build
+steps. The platform does not claim recovery/remediation maturity for an adapter
+until Levels 3–5 are implemented and tested.
+
+## Polyglot and monorepo model
+
+Repository discovery distinguishes:
+
+- Repository — source-control boundary
+- Project — manifest-rooted component
+- Workspace — declarations such as pnpm workspaces, Go workspaces, Cargo
+  workspaces, and Gradle settings
+- Manifest — dependency/workflow declaration
+- Dependency occurrence — resolved package in a project
+- Remediation campaign — coordinated changes across projects
+
+## Execution and security boundaries
+
+Discovery is read-only and does not execute repository code. Remediation and
+verification workers will be selected from approved runtime images based on the
+discovered toolchain and executed in isolated, non-root workers with bounded
+network, time, CPU, memory, and output. Custom worker images can be approved by
+operators for private registries and proprietary SDKs.

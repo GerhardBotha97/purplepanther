@@ -465,6 +465,21 @@ paths:
         '202': { description: Scan queued or already queued }
         '409': { description: Repository is archived }
         '503': { description: GitHub App is not configured }
+  /api/v1/repositories/{id}/profile:
+    get:
+      tags: [repositories]
+      description: Returns the latest repository discovery profile (languages, package managers, frameworks, projects, manifests).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Repository discovery profile }
+        '404': { description: Repository or profile not found }
+  /api/v1/ecosystems:
+    get:
+      tags: [operations]
+      description: Lists the adapter registry, capability levels, and support status.
+      responses:
+        '200': { description: Adapter registry and support matrix }
   /api/v1/integrations/github:
     get:
       tags: [operations]

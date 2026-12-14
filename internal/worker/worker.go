@@ -15,6 +15,7 @@ import (
 
 	"github.com/purplepanther/purplepanther/internal/aisast"
 	"github.com/purplepanther/purplepanther/internal/config"
+	"github.com/purplepanther/purplepanther/internal/discovery"
 	"github.com/purplepanther/purplepanther/internal/fetch"
 	"github.com/purplepanther/purplepanther/internal/github"
 	"github.com/purplepanther/purplepanther/internal/jobs"
@@ -468,6 +469,29 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 	return nil
 }
 
+func (w *worker) profileRepository(ctx context.Context, log *slog.Logger, organizationID, repositoryID, scanRunID, revision, root string) {
+	profile, err := discovery.Analyze(root)
+	if err != nil {
+		log.Warn("repository discovery failed", "error", err)
+		return
+	}
+	data, err := json.Marshal(profile)
+	if err != nil {
+		log.Warn("encode repository profile failed", "error", err)
+		return
+	}
+	if err := w.st.SaveRepositoryProfile(ctx, organizationID, repositoryID, scanRunID, revision, data); err != nil {
+		log.Warn("save repository profile failed", "error", err)
+		return
+	}
+	log.Info("repository profile stored",
+		"languages", len(profile.Languages),
+		"package_managers", len(profile.PackageManagers),
+		"projects", len(profile.Projects),
+		"manifests", len(profile.Manifests),
+	)
+}
+
 type supplySummary struct {
 	Dependencies     int
 	Advisories       int
@@ -688,6 +712,7 @@ func (w *worker) runDemo(ctx context.Context, log *slog.Logger, job *store.Job) 
 			log.Error("update demo scan run failed", "error", updateErr)
 		}
 	}()
+	w.profileRepository(ctx, log, payload.OrganizationID, payload.RepositoryID, scanRunID, payload.Revision, target)
 
 	secretResult, secretErr := w.opts.Secrets.Scan(ctx, scanner.Request{RepoPath: target, HMACKey: w.cfg.SecretHMACKey})
 	if secretErr != nil {
@@ -931,6 +956,7 @@ func (w *worker) runRepositoryScan(ctx context.Context, log *slog.Logger, job *s
 	if extractErr != nil {
 		return fmt.Errorf("extract repository tarball: %w", extractErr)
 	}
+	w.profileRepository(ctx, log, payload.OrganizationID, payload.RepositoryID, scanRunID, commitSHA, workspace)
 
 	secretResult, secretErr := w.opts.Secrets.Scan(ctx, scanner.Request{RepoPath: workspace, HMACKey: w.cfg.SecretHMACKey})
 	if secretErr != nil {

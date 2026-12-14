@@ -16,6 +16,7 @@ import {
   FileJson,
   FolderGit2,
   KeyRound,
+  Layers,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -267,6 +268,66 @@ type ReviewGuidanceResponse = {
   effective: ReviewGuidance;
 };
 
+type EcosystemAdapter = {
+  id: string;
+  name: string;
+  kind: string;
+  ecosystem?: string;
+  priority?: string;
+  status: string;
+  support_level: number;
+  capabilities: string[];
+  languages?: string[];
+  description?: string;
+};
+
+type EcosystemResponse = {
+  adapters: EcosystemAdapter[];
+  summary: Record<string, number>;
+  levels: { level: number; name: string }[];
+};
+
+type DiscoveredManifest = {
+  path: string;
+  kind: string;
+  ecosystem: string;
+  package_manager: string;
+  project: string;
+};
+
+type DiscoveredProject = {
+  path: string;
+  name: string;
+  languages: string[];
+  package_managers: string[];
+  ecosystems: string[];
+  frameworks: string[];
+  manifests: DiscoveredManifest[];
+  workspace: boolean;
+};
+
+type RepositoryDiscovery = {
+  languages?: string[];
+  package_managers?: string[];
+  ecosystems?: string[];
+  frameworks?: string[];
+  build_systems?: string[];
+  test_frameworks?: string[];
+  manifests?: DiscoveredManifest[];
+  projects?: DiscoveredProject[];
+  workspaces?: string[];
+  limitations?: string[];
+};
+
+type RepositoryProfileRecord = {
+  id: string;
+  repository_id: string;
+  scan_run_id?: string;
+  revision?: string;
+  profile: RepositoryDiscovery;
+  created_at: string;
+};
+
 type ProviderPreset = {
   id: string;
   label: string;
@@ -462,6 +523,7 @@ type Page =
   | "sca"
   | "secrets"
   | "dependencies"
+  | "ecosystems"
   | "sboms"
   | "licenses"
   | "scans"
@@ -498,6 +560,7 @@ const navGroups: NavGroup[] = [
     label: "Supply Chain",
     items: [
       { id: "dependencies", label: "Dependencies", icon: Boxes },
+      { id: "ecosystems", label: "Ecosystems", icon: Layers },
       { id: "sboms", label: "SBOMs", icon: FileJson },
       { id: "licenses", label: "Licenses", icon: Scale },
     ],
@@ -530,6 +593,7 @@ const pageMeta: Record<Page, { title: string; subtitle: string }> = {
   sca: { title: "Software composition analysis", subtitle: "Known vulnerable dependencies and fixed-version evidence." },
   secrets: { title: "Secrets", subtitle: "Detection-only findings with redacted evidence." },
   dependencies: { title: "Dependencies", subtitle: "Revision-scoped package inventory across ecosystems." },
+  ecosystems: { title: "Ecosystems", subtitle: "Adapter registry, support levels, and remediation capabilities." },
   sboms: { title: "SBOM artifacts", subtitle: "CycloneDX and SPDX documents ready for download." },
   licenses: { title: "License policy", subtitle: "Allowed, denied, and missing license evidence." },
   scans: { title: "Scans & jobs", subtitle: "Queue health, scan history, and worker execution." },
@@ -541,7 +605,7 @@ const pageMeta: Record<Page, { title: string; subtitle: string }> = {
 
 const hashPages = new Set<Page>([
   "overview", "account", "repositories", "findings", "sast", "guidance",
-  "sca", "secrets", "dependencies", "sboms", "licenses", "scans",
+  "sca", "secrets", "dependencies", "ecosystems", "sboms", "licenses", "scans",
   "audit", "users", "tokens", "settings",
 ]);
 
@@ -1020,6 +1084,7 @@ function App() {
           />
         ) : null}
         {page === "dependencies" ? <DependenciesPage dependencies={dependencies} /> : null}
+        {page === "ecosystems" ? <EcosystemsPage /> : null}
         {page === "sboms" ? <SBOMsPage sboms={sboms} repositories={repositories} /> : null}
         {page === "licenses" ? <LicensesPage licenses={licenses} /> : null}
         {page === "scans" ? <ScansPage scanRuns={scanRuns} jobs={jobs} aiRuns={aiRuns} canMaintain={canMaintain} /> : null}
@@ -1390,6 +1455,7 @@ function RepositoryDetailPage({
 }) {
   const [detail, setDetail] = useState<RepositoryDetail | null>(null);
   const [settings, setSettings] = useState<RepositorySettings | null>(null);
+  const [profile, setProfile] = useState<RepositoryProfileRecord | null>(null);
   const [denied, setDenied] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -1399,11 +1465,13 @@ function RepositoryDetailPage({
     Promise.all([
       api<RepositoryDetail>(`/api/v1/repositories/${repository.id}`),
       api<RepositorySettings>(`/api/v1/repositories/${repository.id}/settings`),
+      api<RepositoryProfileRecord>(`/api/v1/repositories/${repository.id}/profile`).catch(() => null),
     ])
-      .then(([detailData, settingsData]) => {
+      .then(([detailData, settingsData, profileData]) => {
         if (!active) return;
         setDetail(detailData);
         setSettings(settingsData);
+        setProfile(profileData);
         setDenied(settingsData.denied_licenses.join(", "));
       })
       .catch((cause) => {
@@ -1515,6 +1583,48 @@ function RepositoryDetailPage({
             )}
           </>
         ) : <div className="skeleton-block" />}
+      </section>
+
+      <section className="panel">
+        <PanelHeading
+          title="Detected ecosystems"
+          subtitle="Languages, package managers, projects, and manifests discovered during the latest repository scan."
+          action={profile ? <span className="count-pill">{profile.profile.projects?.length ?? 0} projects</span> : undefined}
+        />
+        {!profile ? (
+          <div className="readonly-banner"><Layers size={15} /> No discovery profile yet. Run a repository scan to profile languages, manifests, and projects.</div>
+        ) : (
+          <>
+            <div className="detail-grid">
+              <Detail label="Languages" value={(profile.profile.languages ?? []).join(", ") || "—"} />
+              <Detail label="Package managers" value={(profile.profile.package_managers ?? []).join(", ") || "—"} />
+              <Detail label="Frameworks" value={(profile.profile.frameworks ?? []).join(", ") || "—"} />
+              <Detail label="Build systems" value={(profile.profile.build_systems ?? []).join(", ") || "—"} />
+              <Detail label="Test frameworks" value={(profile.profile.test_frameworks ?? []).join(", ") || "—"} />
+              <Detail label="Manifests" value={String(profile.profile.manifests?.length ?? 0)} />
+            </div>
+            {(profile.profile.projects ?? []).length > 0 ? (
+              <div className="profile-projects">
+                {(profile.profile.projects ?? []).map((project) => (
+                  <article className="profile-project" key={project.path}>
+                    <div>
+                      <strong>{project.path === "." ? "root" : project.path}</strong>
+                      <small>{project.languages.join(", ") || "—"}</small>
+                    </div>
+                    <div className="badge-row">
+                      {project.package_managers.map((manager) => <span className="chip chip-soft" key={manager}>{manager}</span>)}
+                      {project.frameworks.map((framework) => <span className="chip chip-soft" key={framework}>{framework}</span>)}
+                      {project.workspace ? <span className="chip chip-muted">workspace</span> : null}
+                    </div>
+                  </article>
+                ))}
+              </div>
+            ) : null}
+            {(profile.profile.limitations ?? []).length > 0 ? (
+              <div className="readonly-banner"><AlertTriangle size={15} /> {profile.profile.limitations!.join("; ")}</div>
+            ) : null}
+          </>
+        )}
       </section>
 
       <section className="panel">
@@ -2548,6 +2658,106 @@ function TokensPage({
           </div>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+function kindLabel(kind: string): string {
+  switch (kind) {
+    case "package_manager": return "Package manager";
+    case "language": return "Language";
+    case "framework": return "Framework";
+    case "build_system": return "Build / worker";
+    case "test_framework": return "Test framework";
+    case "security_scanner": return "Security scanner";
+    default: return kind.replaceAll("_", " ");
+  }
+}
+
+function EcosystemsPage() {
+  const [data, setData] = useState<EcosystemResponse | null>(null);
+  const [error, setError] = useState("");
+  const [kind, setKind] = useState("all");
+
+  useEffect(() => {
+    let active = true;
+    api<EcosystemResponse>("/api/v1/ecosystems")
+      .then((result) => { if (active) setData(result); })
+      .catch((cause) => { if (active) setError(cause instanceof Error ? cause.message : "Unable to load ecosystems"); });
+    return () => { active = false; };
+  }, []);
+
+  if (!data) {
+    return <div className="page-stack"><section className="panel"><div className="skeleton-block" /></section></div>;
+  }
+  const levels = new Map(data.levels.map((item) => [item.level, item.name]));
+  const kinds = Array.from(new Set(data.adapters.map((adapter) => adapter.kind))).sort();
+  const filtered = kind === "all" ? data.adapters : data.adapters.filter((adapter) => adapter.kind === kind);
+
+  return (
+    <div className="page-stack">
+      <section className="panel">
+        <PanelHeading
+          title="Adapter registry"
+          subtitle="Capability maturity is reported honestly. Planned adapters are catalogued, not advertised as remediation-ready."
+          action={<span className="count-pill">{data.adapters.length} adapters</span>}
+        />
+        {error ? <div className="alert"><AlertTriangle size={16} /> {error}</div> : null}
+        <div className="detail-grid">
+          <Detail label="Package managers" value={String(data.summary.package_manager ?? 0)} />
+          <Detail label="Languages" value={String(data.summary.language ?? 0)} />
+          <Detail label="Frameworks" value={String(data.summary.framework ?? 0)} />
+          <Detail label="Build / workers" value={String(data.summary.build_system ?? 0)} />
+          <Detail label="Test frameworks" value={String(data.summary.test_framework ?? 0)} />
+          <Detail label="Security scanners" value={String(data.summary.security_scanner ?? 0)} />
+        </div>
+      </section>
+
+      <section className="panel">
+        <PanelHeading
+          title="Support matrix"
+          subtitle="Level 1 detects, Level 2 adds inventory and advisory intelligence, and Levels 3–5 cover planning, remediation execution, and verified remediation."
+        />
+        <div className="filter-bar">
+          <select value={kind} onChange={(event) => setKind(event.target.value)} aria-label="Adapter kind">
+            <option value="all">All adapter types</option>
+            {kinds.map((value) => <option key={value} value={value}>{kindLabel(value)}</option>)}
+          </select>
+        </div>
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr><th>Adapter</th><th>Kind</th><th>Priority</th><th>Level</th><th>Status</th><th>Capabilities</th></tr>
+            </thead>
+            <tbody>
+              {filtered.map((adapter) => (
+                <tr key={adapter.id}>
+                  <td>
+                    <strong>{adapter.name}</strong>
+                    {adapter.ecosystem ? <div className="mono subtle">{adapter.ecosystem}</div> : null}
+                    {adapter.description ? <div className="subtle">{adapter.description}</div> : null}
+                  </td>
+                  <td>{kindLabel(adapter.kind)}</td>
+                  <td>{adapter.priority ?? "—"}</td>
+                  <td><span className="chip chip-soft">L{adapter.support_level} · {levels.get(adapter.support_level) ?? "Unknown"}</span></td>
+                  <td>
+                    <span className={`chip ${adapter.status === "implemented" ? "chip-good" : adapter.status === "planned" ? "chip-muted" : "chip-warn"}`}>
+                      {adapter.status.replaceAll("_", " ")}
+                    </span>
+                  </td>
+                  <td>
+                    <div className="badge-row">
+                      {adapter.capabilities.length > 0
+                        ? adapter.capabilities.map((capability) => <span className="chip chip-soft" key={capability}>{capability}</span>)
+                        : <span className="subtle">—</span>}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
     </div>
   );
 }

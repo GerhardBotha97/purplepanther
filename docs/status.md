@@ -54,6 +54,9 @@ working slice and the remaining gaps; it is not a production-readiness claim.
   finding triage.
 - Operator severity adjustment with a required reason, preserved detector
   severity, rescan persistence, and audit records.
+- Ecosystem-agnostic adapter registry with support levels, polyglot repository
+  discovery (languages, package managers, frameworks, projects, workspaces,
+  manifests), persisted repository profiles, and an Ecosystems console view.
 - Organization and repository review guidance with security, quality, and custom
   focus modes, layered instructions, false-positive guidance, and deterministic
   ignored-path exclusions.
@@ -88,6 +91,10 @@ working slice and the remaining gaps; it is not a production-readiness claim.
 
 - Full repository scans currently scan the current tree; bounded Git history
   secret scanning and scheduled scans are not wired yet.
+- Ecosystem discovery covers the P0/P1 package managers and additional inputs,
+  but inventory extraction is implemented for npm, requirements.txt, Go Modules,
+  and Cargo; remediation execution, build/test workers, and Level 3–5 adapters
+  are not implemented yet.
 - Baseline comparison and new/resolved attribution for PR scans are not
   implemented yet.
 - Check run publication is direct rather than durable through the outbox.

@@ -20,6 +20,7 @@ import (
 	"github.com/purplepanther/purplepanther/internal/aisast"
 	"github.com/purplepanther/purplepanther/internal/auth"
 	"github.com/purplepanther/purplepanther/internal/config"
+	"github.com/purplepanther/purplepanther/internal/ecosystem"
 	"github.com/purplepanther/purplepanther/internal/github"
 	"github.com/purplepanther/purplepanther/internal/jobs"
 	"github.com/purplepanther/purplepanther/internal/secret"
@@ -66,7 +67,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/overview", s.requireRole(auth.RoleViewer, s.overview))
 	mux.HandleFunc("GET /api/v1/repositories", s.requireRole(auth.RoleViewer, s.repositories))
 	mux.HandleFunc("GET /api/v1/repositories/{id}", s.requireRole(auth.RoleViewer, s.repositoryDetail))
+	mux.HandleFunc("GET /api/v1/repositories/{id}/profile", s.requireRole(auth.RoleViewer, s.repositoryProfile))
 	mux.HandleFunc("POST /api/v1/repositories/{id}/scan", s.requireRole(auth.RoleMaintainer, s.enqueueRepositoryScan))
+	mux.HandleFunc("GET /api/v1/ecosystems", s.requireRole(auth.RoleViewer, s.ecosystems))
 	mux.HandleFunc("GET /api/v1/integrations/github", s.requireRole(auth.RoleAdmin, s.githubIntegration))
 	mux.HandleFunc("POST /api/v1/integrations/github/sync", s.requireRole(auth.RoleAdmin, s.syncGitHubIntegration))
 	mux.HandleFunc("GET /api/v1/repositories/{id}/settings", s.requireRole(auth.RoleViewer, s.repositorySettings))
@@ -666,6 +669,44 @@ func (s *Server) enqueueRepositoryScan(w http.ResponseWriter, r *http.Request) {
 		"status": status,
 	})
 	writeJSON(w, http.StatusAccepted, map[string]any{"job_id": jobID, "status": status})
+}
+
+func (s *Server) ecosystems(w http.ResponseWriter, r *http.Request) {
+	registry := ecosystem.DefaultRegistry()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"adapters": registry.Adapters,
+		"summary":  registry.Summary(),
+		"levels": []map[string]any{
+			{"level": 0, "name": "Planned"},
+			{"level": 1, "name": "Discovery"},
+			{"level": 2, "name": "Intelligence"},
+			{"level": 3, "name": "Planning"},
+			{"level": 4, "name": "Remediation"},
+			{"level": 5, "name": "Verified remediation"},
+		},
+	})
+}
+
+func (s *Server) repositoryProfile(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	repoID := r.PathValue("id")
+	detail, err := s.store.GetRepository(ctx, repoID)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "repository not found"})
+		return
+	}
+	principal, _ := auth.FromContext(r.Context())
+	if !principal.CanRepo(detail.ID) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "repository not found"})
+		return
+	}
+	profile, err := s.store.LatestRepositoryProfile(ctx, repoID)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no repository profile yet; run a repository scan"})
+		return
+	}
+	writeJSON(w, http.StatusOK, profile)
 }
 
 func (s *Server) repositoryDetail(w http.ResponseWriter, r *http.Request) {

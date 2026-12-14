@@ -29,6 +29,7 @@ are in [docs/authorization.md](./docs/authorization.md), notifications are in
 [docs/notifications.md](./docs/notifications.md), review guidance is in
 [docs/review-guidance.md](./docs/review-guidance.md), accessibility and browser
 support are in [docs/accessibility.md](./docs/accessibility.md), the
+ecosystem architecture is in [docs/ecosystems.md](./docs/ecosystems.md), the
 local walkthrough is in [docs/walkthrough.md](./docs/walkthrough.md), and the
 current build status is in [docs/status.md](./docs/status.md).
 

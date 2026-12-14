@@ -339,6 +339,8 @@ p { color: var(--muted); line-height: 1.5; }
 }
 .chip-soft { border-color: rgba(167, 139, 250, 0.22); background: rgba(167, 139, 250, 0.08); color: #d8ccff; }
 .chip-muted { color: var(--muted); }
+.chip-good { color: #86efac; border-color: rgba(134, 239, 172, 0.3); background: rgba(134, 239, 172, 0.08); }
+.chip-warn { color: #fde68a; border-color: rgba(253, 230, 138, 0.3); background: rgba(253, 230, 138, 0.08); }
 .chip-success { border-color: rgba(52, 211, 153, 0.3); background: rgba(52, 211, 153, 0.08); color: #a7f3d0; }
 
 .badge {
@@ -462,6 +464,10 @@ p { color: var(--muted); line-height: 1.5; }
 .repo-card-actions { display: flex; align-items: center; gap: 8px; }
 .button.compact-button { padding: 6px 9px; font-size: 11px; }
 .repo-detail-head > .button { justify-self: start; }
+.profile-projects { display: grid; gap: 8px; margin-top: 12px; }
+.profile-project { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; border: 1px solid var(--line-soft); border-radius: 10px; background: var(--surface-2); padding: 10px 12px; }
+.profile-project strong { display: block; font-size: 12px; }
+.profile-project small { display: block; color: var(--muted); font-size: 10px; margin-top: 2px; }
 .repo-card small { color: var(--muted); font-size: 11px; }
 .repo-card-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; color: var(--muted); font-size: 11px; }
 .status-dot { display: inline-flex; align-items: center; gap: 6px; }
