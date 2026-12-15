@@ -8,6 +8,43 @@ import (
 	"time"
 )
 
+func TestAdvisoryGenerationIntegration(t *testing.T) {
+	dsn := os.Getenv("PURPLEPANTHER_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("PURPLEPANTHER_TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	st, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	source := "integration-osv-test"
+	defer st.pool.Exec(context.Background(), `DELETE FROM advisories WHERE source = $1`, source)
+	records := []AdvisoryRecord{
+		{ID: source + "-A", Summary: "A", ModifiedAt: "2026-01-01T00:00:00Z", RawDigest: "a"},
+		{ID: source + "-B", Summary: "B", ModifiedAt: "2026-01-01T00:00:00Z", RawDigest: "b"},
+	}
+	upserted, withdrawn, err := st.ApplyAdvisoryGeneration(ctx, source, records)
+	if err != nil || upserted != 2 || withdrawn != 0 {
+		t.Fatalf("first generation: upserted=%d withdrawn=%d err=%v", upserted, withdrawn, err)
+	}
+	upserted, withdrawn, err = st.ApplyAdvisoryGeneration(ctx, source, records[:1])
+	if err != nil || upserted != 1 || withdrawn != 1 {
+		t.Fatalf("second generation: upserted=%d withdrawn=%d err=%v", upserted, withdrawn, err)
+	}
+	var withdrawnB bool
+	if err := st.pool.QueryRow(ctx, `SELECT withdrawn_at IS NOT NULL FROM advisories WHERE id = $1`, source+"-B").Scan(&withdrawnB); err != nil {
+		t.Fatal(err)
+	}
+	if !withdrawnB {
+		t.Fatal("missing advisory was not marked withdrawn")
+	}
+}
+
 func TestOutboxIntegration(t *testing.T) {
 	dsn := os.Getenv("PURPLEPANTHER_TEST_DATABASE_URL")
 	if dsn == "" {
