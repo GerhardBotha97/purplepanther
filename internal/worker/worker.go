@@ -211,6 +211,12 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 	if payload.Owner == "" || payload.Repo == "" || payload.HeadSHA == "" || payload.InstallationID == 0 {
 		return errors.New("scan payload is missing repository, revision, or installation")
 	}
+	if stale, staleErr := w.st.HasNewerPullRequestRevision(ctx, payload.RepositoryID, payload.Number, payload.HeadSHA, job.CreatedAt); staleErr != nil {
+		return staleErr
+	} else if stale {
+		log.Info("skipping superseded pull request scan before start", "number", payload.Number, "head_sha", payload.HeadSHA)
+		return nil
+	}
 	if count, err := w.st.ExpireRiskAcceptances(ctx); err != nil {
 		log.Warn("expire risk acceptances before scan failed", "error", err)
 	} else if count > 0 {
@@ -388,6 +394,11 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 	} else {
 		secretSummary += " Advisory mode; this check does not block merges."
 	}
+	if stale, staleErr := w.st.HasNewerPullRequestRevision(ctx, payload.RepositoryID, payload.Number, payload.HeadSHA, job.CreatedAt); staleErr == nil && stale {
+		scanStatus, scanOutcome, scanErr = "cancelled", "superseded", "superseded by a newer pull request revision"
+		log.Info("skipping superseded pull request scan before publication", "number", payload.Number, "head_sha", payload.HeadSHA)
+		return nil
+	}
 	if err := w.finishCheck(ctx, log, payload, token, checkID, secretConclusion, "PurplePanther Security", secretSummary, annotations(secretResult.Findings)); err != nil {
 		scanStatus, scanOutcome, scanErr = "failed", "error", err.Error()
 		return err
@@ -500,6 +511,11 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 		}
 	}
 
+	if stale, staleErr := w.st.HasNewerPullRequestRevision(ctx, payload.RepositoryID, payload.Number, payload.HeadSHA, job.CreatedAt); staleErr == nil && stale {
+		scanStatus, scanOutcome, scanErr = "cancelled", "superseded", "superseded by a newer pull request revision"
+		log.Info("skipping superseded pull request comment", "number", payload.Number, "head_sha", payload.HeadSHA)
+		return nil
+	}
 	w.publishPRComment(ctx, log, payload, scanRunID, token)
 
 	w.sendNotification(ctx, log, notify.Event{

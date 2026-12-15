@@ -255,6 +255,28 @@ func (s *Store) UpdateScanRun(ctx context.Context, id, status, outcome string, c
 	return nil
 }
 
+// HasNewerPullRequestRevision reports whether a newer scan job exists for the
+// same pull request and repository at a different head revision. Workers use
+// this to fence stale runs from publishing checks/comments.
+func (s *Store) HasNewerPullRequestRevision(ctx context.Context, repositoryID string, prNumber int, headSHA string, currentJobCreatedAt time.Time) (bool, error) {
+	var newer bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM jobs j
+			WHERE j.kind = 'scan.pull_request'
+			  AND j.payload->>'repository_id' = $1
+			  AND j.payload->>'number' = $2
+			  AND COALESCE(j.payload->>'head_sha', '') <> $3
+			  AND j.created_at > $4
+			  AND j.status IN ('queued', 'running', 'succeeded')
+		)
+	`, repositoryID, fmt.Sprintf("%d", prNumber), headSHA, currentJobCreatedAt).Scan(&newer)
+	if err != nil {
+		return false, fmt.Errorf("check newer pull request revision: %w", err)
+	}
+	return newer, nil
+}
+
 // UpsertFinding inserts or refreshes a finding, then records an occurrence.
 func (s *Store) UpsertFinding(ctx context.Context, organizationID, repositoryID, scanRunID, revision string, record FindingRecord) (string, error) {
 	if record.Fingerprint == "" {
