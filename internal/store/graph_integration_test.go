@@ -5,7 +5,76 @@ import (
 	"encoding/json"
 	"os"
 	"testing"
+	"time"
 )
+
+func TestOutboxIntegration(t *testing.T) {
+	dsn := os.Getenv("PURPLEPANTHER_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("PURPLEPANTHER_TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	st, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	orgID, err := st.DefaultOrganizationID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := st.EnqueueOutbox(ctx, orgID, "test.topic", map[string]string{"key": "value"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.pool.Exec(context.Background(), `DELETE FROM outbox WHERE id = $1`, id)
+	msgs, err := st.ClaimOutbox(ctx, 50, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claimed *OutboxMessage
+	for i := range msgs {
+		if msgs[i].ID == id {
+			claimed = &msgs[i]
+			break
+		}
+	}
+	if claimed == nil {
+		t.Fatal("enqueued outbox message was not claimed")
+	}
+	if claimed.Attempts != 1 || claimed.Status != "processing" {
+		t.Fatalf("unexpected claimed message: %+v", claimed)
+	}
+	if err := st.FailOutbox(ctx, id, claimed.Attempts, "temporary error"); err != nil {
+		t.Fatal(err)
+	}
+	// A stale attempt fence must not complete a re-claimed message.
+	msgs, err = st.ClaimOutbox(ctx, 50, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range msgs {
+		if msgs[i].ID == id {
+			claimed = &msgs[i]
+		}
+	}
+	if claimed == nil || claimed.Attempts != 2 {
+		t.Fatalf("expected second claim attempt, got %+v", claimed)
+	}
+	if err := st.CompleteOutbox(ctx, id, claimed.Attempts); err != nil {
+		t.Fatal(err)
+	}
+	final, err := st.GetOutbox(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final.Status != "succeeded" || final.ProcessedAt == nil {
+		t.Fatalf("unexpected final outbox state: %+v", final)
+	}
+}
 
 // TestGraphStoreIntegration runs only when PURPLEPANTHER_TEST_DATABASE_URL is
 // set (the CI integration job provides a disposable PostgreSQL service).
