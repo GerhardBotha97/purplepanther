@@ -52,6 +52,12 @@ func (s *Store) Ping(ctx context.Context) error {
 type Overview struct {
 	Repositories int `json:"repositories"`
 	Findings     int `json:"findings"`
+	OpenFindings int `json:"open_findings"`
+	Critical     int `json:"critical"`
+	High         int `json:"high"`
+	Medium       int `json:"medium"`
+	Low          int `json:"low"`
+	Unknown      int `json:"unknown"`
 	OpenJobs     int `json:"open_jobs"`
 }
 
@@ -60,15 +66,35 @@ type Overview struct {
 func (s *Store) Overview(ctx context.Context, allowedRepositories []string) (Overview, error) {
 	var out Overview
 	err := s.pool.QueryRow(ctx, `
+		WITH scoped AS (
+			SELECT f.*, COALESCE(f.severity_override, f.severity) AS effective_severity
+			FROM findings f
+			WHERE ($1::text[] IS NULL OR f.repository_id::text = ANY($1))
+		)
 		SELECT
 			(SELECT count(*) FROM repositories r
 			 WHERE ($1::text[] IS NULL OR r.id::text = ANY($1))),
-			(SELECT count(*) FROM findings f
-			 WHERE ($1::text[] IS NULL OR f.repository_id::text = ANY($1))),
+			(SELECT count(*) FROM scoped),
+			(SELECT count(*) FROM scoped f WHERE f.status NOT IN ('false_positive', 'risk_accepted', 'suppressed', 'remediated')),
+			(SELECT count(*) FROM scoped f WHERE f.status NOT IN ('false_positive', 'risk_accepted', 'suppressed', 'remediated') AND f.effective_severity = 'critical'),
+			(SELECT count(*) FROM scoped f WHERE f.status NOT IN ('false_positive', 'risk_accepted', 'suppressed', 'remediated') AND f.effective_severity = 'high'),
+			(SELECT count(*) FROM scoped f WHERE f.status NOT IN ('false_positive', 'risk_accepted', 'suppressed', 'remediated') AND f.effective_severity = 'medium'),
+			(SELECT count(*) FROM scoped f WHERE f.status NOT IN ('false_positive', 'risk_accepted', 'suppressed', 'remediated') AND f.effective_severity = 'low'),
+			(SELECT count(*) FROM scoped f WHERE f.status NOT IN ('false_positive', 'risk_accepted', 'suppressed', 'remediated') AND f.effective_severity NOT IN ('critical', 'high', 'medium', 'low')),
 			(SELECT count(*) FROM jobs j
 			 WHERE j.status = 'queued'
 			   AND ($1::text[] IS NULL OR j.repository_id IS NULL OR j.repository_id::text = ANY($1)))
-	`, allowedRepositories).Scan(&out.Repositories, &out.Findings, &out.OpenJobs)
+	`, allowedRepositories).Scan(
+		&out.Repositories,
+		&out.Findings,
+		&out.OpenFindings,
+		&out.Critical,
+		&out.High,
+		&out.Medium,
+		&out.Low,
+		&out.Unknown,
+		&out.OpenJobs,
+	)
 	if err != nil {
 		return Overview{}, fmt.Errorf("overview: %w", err)
 	}

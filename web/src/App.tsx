@@ -56,6 +56,12 @@ type Principal = {
 type Overview = {
   repositories: number;
   findings: number;
+  open_findings: number;
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
+  unknown: number;
   open_jobs: number;
 };
 
@@ -791,6 +797,22 @@ function roleRank(role?: Role): number {
   return 0;
 }
 
+function authLabel(value?: string): string {
+  switch ((value ?? "").toLowerCase()) {
+    case "user_session":
+      return "Username & password session";
+    case "development":
+      return "Development session";
+    case "token":
+    case "api_token":
+      return "API token";
+    case "local":
+      return "Username & password";
+    default:
+      return value ? value.replaceAll("_", " ") : "Unknown";
+  }
+}
+
 function App() {
   const [principal, setPrincipal] = useState<Principal | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -1110,7 +1132,7 @@ function App() {
             <p className="subtitle">{activeMeta.subtitle}</p>
           </div>
           <div className="topbar-actions">
-            {canMaintain ? (
+            {canMaintain && principal?.auth_type === "development" ? (
               <button className="button secondary" onClick={() => void runDemo()} disabled={demoRunning}>
                 <Play size={15} />
                 {demoRunning ? "Starting..." : "Run demo scan"}
@@ -1441,23 +1463,21 @@ function OverviewPage({
   onDemo: () => void;
   onSelectFinding: (id: string) => void;
 }) {
-  const severityCounts = useMemo(() => {
-    const counts: Record<string, number> = { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 };
-    const closed = new Set(["false_positive", "risk_accepted", "suppressed", "remediated"]);
-    for (const finding of findings) {
-      if (closed.has(finding.status)) continue;
-      counts[finding.severity] = (counts[finding.severity] ?? 0) + 1;
-    }
-    return counts;
-  }, [findings]);
+  const severityCounts: Record<string, number> = {
+    critical: overview?.critical ?? 0,
+    high: overview?.high ?? 0,
+    medium: overview?.medium ?? 0,
+    low: overview?.low ?? 0,
+    unknown: overview?.unknown ?? 0,
+  };
 
   return (
     <div className="page-stack">
       <section className="metrics">
         <MetricCard icon={FolderGit2} label="Repositories" value={overview?.repositories ?? 0} tone="violet" />
-        <MetricCard icon={ShieldAlert} label="Findings" value={overview?.findings ?? 0} tone="rose" />
+        <MetricCard icon={ShieldAlert} label="All findings" value={overview?.findings ?? 0} tone="rose" />
+        <MetricCard icon={ShieldCheck} label="Open findings" value={overview?.open_findings ?? 0} tone="cyan" />
         <MetricCard icon={Activity} label="Queued jobs" value={overview?.open_jobs ?? 0} tone="amber" />
-        <MetricCard icon={ShieldCheck} label="Critical + high" value={severityCounts.critical + severityCounts.high} tone="cyan" />
       </section>
 
       {findings.length === 0 ? (
@@ -1565,7 +1585,7 @@ function AccountPage({
           <Detail label="Name" value={principal?.name ?? "Unknown"} />
           <Detail label="Username" value={principal?.username ?? "—"} mono />
           <Detail label="Role" value={principal?.role ?? "viewer"} />
-          <Detail label="Authentication" value={principal?.auth_type ?? "unknown"} />
+          <Detail label="Authentication" value={authLabel(principal?.auth_type)} />
         </div>
       </section>
 
@@ -2014,6 +2034,37 @@ function RepositoriesPage({
   onScan: (repository: Repository) => void;
   onSelect: (repository: Repository) => void;
 }) {
+  const [query, setQuery] = useState("");
+  const [visibility, setVisibility] = useState("all");
+  const [mapFilter, setMapFilter] = useState("all");
+  const [sort, setSort] = useState("name");
+
+  const filtered = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    const list = repositories.filter((repository) => {
+      if (term && !repository.full_name.toLowerCase().includes(term)) return false;
+      if (visibility === "public" && repository.private) return false;
+      if (visibility === "private" && !repository.private) return false;
+      const mapStatus = repository.graph_status ?? (repository.graph_id ? "ready" : "pending");
+      if (mapFilter === "ready" && mapStatus !== "ready") return false;
+      if (mapFilter === "failed" && mapStatus !== "failed") return false;
+      if (mapFilter === "pending" && !["pending", "building"].includes(mapStatus)) return false;
+      return true;
+    });
+    return [...list].sort((a, b) => {
+      if (sort === "risk") {
+        const diff = (b.open_findings ?? 0) - (a.open_findings ?? 0);
+        if (diff !== 0) return diff;
+      }
+      if (sort === "updated") {
+        const aTime = a.graph_updated_at ? Date.parse(a.graph_updated_at) : 0;
+        const bTime = b.graph_updated_at ? Date.parse(b.graph_updated_at) : 0;
+        if (bTime !== aTime) return bTime - aTime;
+      }
+      return a.full_name.localeCompare(b.full_name);
+    });
+  }, [repositories, query, visibility, mapFilter, sort]);
+
   return (
     <section className="panel">
       <PanelHeading
@@ -2032,41 +2083,80 @@ function RepositoriesPage({
       {repositories.length === 0 ? (
         <EmptyPanel icon={FolderGit2} title="No repositories yet" body="Install the GitHub App and sync repositories, or run the demo scan to create a repository record." />
       ) : (
-        <div className="repo-grid">
-          {repositories.map((repository) => (
-            <article className="repo-card" key={repository.id}>
-              <div className="repo-card-top">
-                <span className="repo-icon"><FolderGit2 size={17} /></span>
-                <span className={repository.private ? "chip chip-muted" : "chip chip-soft"}>
-                  {repository.private ? "Private" : "Public"}
-                </span>
-              </div>
-              <button type="button" className="repo-title-button" onClick={() => onSelect(repository)}>
-                {repository.full_name}
-              </button>
-              <small>Default branch · {repository.default_branch}</small>
-              <div className="repo-card-foot">
-                <span className="mono">{repository.id.slice(0, 8)}</span>
-                <div className="repo-card-actions">
-                  {canMaintain ? (
-                    <button
-                      type="button"
-                      className="button secondary compact-button"
-                      onClick={() => onScan(repository)}
-                      disabled={!githubConfigured || repository.archived || scanningId === repository.id}
-                    >
-                      <Play size={12} />
-                      {scanningId === repository.id ? "Queuing" : "Scan"}
+        <>
+          <div className="filter-bar repo-filter-bar">
+            <div className="search-box">
+              <Search size={15} />
+              <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search repositories..." aria-label="Search repositories" />
+            </div>
+            <select value={visibility} onChange={(event) => setVisibility(event.target.value)} aria-label="Visibility">
+              <option value="all">Public & private</option>
+              <option value="public">Public</option>
+              <option value="private">Private</option>
+            </select>
+            <select value={mapFilter} onChange={(event) => setMapFilter(event.target.value)} aria-label="Map status">
+              <option value="all">All map states</option>
+              <option value="ready">Map ready</option>
+              <option value="pending">Map pending</option>
+              <option value="failed">Map failed</option>
+            </select>
+            <select value={sort} onChange={(event) => setSort(event.target.value)} aria-label="Sort repositories">
+              <option value="name">Sort: Name</option>
+              <option value="risk">Sort: Open findings</option>
+              <option value="updated">Sort: Recently mapped</option>
+            </select>
+            <span className="count-pill">{filtered.length} of {repositories.length}</span>
+          </div>
+          {filtered.length === 0 ? (
+            <EmptyPanel icon={Search} title="No matching repositories" body="Clear the filters to see all connected repositories." />
+          ) : (
+            <div className="repo-grid">
+              {filtered.map((repository) => {
+                const mapStatus = repository.graph_status ?? (repository.graph_id ? "ready" : "pending");
+                const mapLabel = mapStatus === "ready" ? "Map ready" : mapStatus === "building" ? "Building map" : mapStatus === "failed" ? "Map failed" : "Map pending";
+                return (
+                  <article className="repo-card" key={repository.id}>
+                    <div className="repo-card-top">
+                      <span className="repo-icon"><FolderGit2 size={17} /></span>
+                      <div className="repo-card-chips">
+                        <span className={repository.private ? "chip chip-muted" : "chip chip-soft"}>
+                          {repository.private ? "Private" : "Public"}
+                        </span>
+                        <span className={`chip repo-map-chip ${mapStatus}`}>{mapLabel}</span>
+                      </div>
+                    </div>
+                    <button type="button" className="repo-title-button" onClick={() => onSelect(repository)}>
+                      {repository.full_name}
                     </button>
-                  ) : null}
-                  <button type="button" className="text-button" onClick={() => onSelect(repository)}>
-                    Open
-                  </button>
-                </div>
-              </div>
-            </article>
-          ))}
-        </div>
+                    <small>Default branch · {repository.default_branch}</small>
+                    <div className="repo-card-meta">
+                      {repository.open_findings ? `${repository.open_findings} open ${repository.open_findings === 1 ? "finding" : "findings"}` : "No open findings"}
+                    </div>
+                    <div className="repo-card-foot">
+                      <span className="mono">{repository.id.slice(0, 8)}</span>
+                      <div className="repo-card-actions">
+                        {canMaintain ? (
+                          <button
+                            type="button"
+                            className="button secondary compact-button"
+                            onClick={() => onScan(repository)}
+                            disabled={!githubConfigured || repository.archived || scanningId === repository.id}
+                          >
+                            <Play size={12} />
+                            {scanningId === repository.id ? "Queuing" : "Scan"}
+                          </button>
+                        ) : null}
+                        <button type="button" className="text-button" onClick={() => onSelect(repository)}>
+                          Open
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </>
       )}
     </section>
   );
@@ -2217,7 +2307,7 @@ function FindingsPage({
   const [query, setQuery] = useState("");
   const [severity, setSeverity] = useState("all");
   const [status, setStatus] = useState("all");
-  const [limit, setLimit] = useState(50);
+  const [limit, setLimit] = useState(25);
   const [offset, setOffset] = useState(0);
   const [rows, setRows] = useState<Finding[]>([]);
   const [total, setTotal] = useState(0);
@@ -2340,11 +2430,10 @@ function FindingsPage({
 
   return (
     <section className="panel">
-      <PanelHeading
-        title={title}
-        subtitle={description}
-        action={<span className="count-pill">{loading ? "Loading..." : `${total} findings`}</span>}
-      />
+      <div className="list-topline" aria-label={title}>
+        <span className="subtle">{description}</span>
+        <span className="count-pill">{loading ? "Loading..." : `${total} findings`}</span>
+      </div>
       <div className="filter-bar">
         <div className="search-box">
           <Search size={15} />
@@ -2446,7 +2535,7 @@ function FindingsTable({
 }) {
   return (
     <div className="table-wrap">
-      <table className={compact ? "table compact" : "table"}>
+      <table className={compact ? "table compact" : "table findings-table"}>
         <thead>
           <tr>
             {selectable ? (
@@ -3826,8 +3915,8 @@ function SettingsPage({
         <div className="detail-grid">
           <Detail label="User" value={principal?.name ?? "Unknown"} />
           <Detail label="Role" value={principal?.role ?? "viewer"} />
-          <Detail label="Authentication" value={settings?.auth_mode ?? "unknown"} />
-          <Detail label="OIDC" value={settings?.oidc_configured ? "Configured" : "Not configured"} />
+          <Detail label="Authentication" value={authLabel(settings?.auth_mode)} />
+          <Detail label="OIDC" value={settings?.oidc_configured ? "Configured" : "Not configured (optional)"} />
         </div>
       </section>
 
@@ -4002,16 +4091,16 @@ function SettingsPage({
                   <option value="low">Low and above</option>
                 </select>
               </label>
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={blockAiSast}
-                  disabled={blockSeverity === "off"}
-                  onChange={(event) => setBlockAiSast(event.target.checked)}
-                />
-                Also block on AI SAST findings
-              </label>
             </div>
+            <label className="checkbox-row policy-checkbox">
+              <input
+                type="checkbox"
+                checked={blockAiSast}
+                disabled={blockSeverity === "off"}
+                onChange={(event) => setBlockAiSast(event.target.checked)}
+              />
+              Also block on AI SAST findings
+            </label>
             <p className="subtle">
               GitHub blocks merges only when the matching check is required in branch protection or a repository ruleset.
               When AI SAST blocking is enabled, require both {settings?.check_name ?? "PurplePanther Security"} and{" "}
@@ -4039,10 +4128,10 @@ function SettingsPage({
         <div className="detail-grid">
           <Detail label="Security check" value={settings?.check_name ?? "PurplePanther Security"} />
           <Detail label="AI SAST check" value={settings?.ai_check_name ?? "PurplePanther AI SAST"} />
-          <Detail label="Provider" value={settings?.ai_configured ? activeProvider : "Not configured"} />
-          <Detail label="Model" value={settings?.ai_configured ? (settings.ai_model || "Configured") : "Not configured"} />
           <Detail label="Notifications" value={settings?.notifications_configured ? "Configured" : "Not configured"} />
+          <Detail label="Slack" value={settings?.notifications_configured ? "Via notification settings" : "Set PURPLEPANTHER_NOTIFY_SLACK_WEBHOOK_URL"} />
         </div>
+        <p className="subtle">Email, Slack, and generic webhook notifications are configured by the operator through environment variables.</p>
       </section>
       <section className="panel">
         <PanelHeading title="Boundaries" subtitle="Configuration is operator-controlled." />
