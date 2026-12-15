@@ -2326,10 +2326,23 @@ function FindingsPage({
   notify: (message: string) => void;
   refreshToken?: number;
 }) {
-  const [query, setQuery] = useState("");
-  const [severity, setSeverity] = useState("all");
-  const [status, setStatus] = useState("all");
-  const [limit, setLimit] = useState(25);
+  const filterStorageKey = `purplepanther_findings_filters:${engine ?? "all"}`;
+  const savedFilters = useMemo(() => {
+    try {
+      return JSON.parse(window.localStorage.getItem(filterStorageKey) ?? "{}") as {
+        query?: string;
+        severity?: string;
+        status?: string;
+        limit?: number;
+      };
+    } catch {
+      return {};
+    }
+  }, [filterStorageKey]);
+  const [query, setQuery] = useState(savedFilters.query ?? "");
+  const [severity, setSeverity] = useState(savedFilters.severity ?? "all");
+  const [status, setStatus] = useState(savedFilters.status ?? "all");
+  const [limit, setLimit] = useState(savedFilters.limit && [25, 50, 100].includes(savedFilters.limit) ? savedFilters.limit : 25);
   const [offset, setOffset] = useState(0);
   const [rows, setRows] = useState<Finding[]>([]);
   const [total, setTotal] = useState(0);
@@ -2409,6 +2422,14 @@ function FindingsPage({
   useEffect(() => {
     setSelected([]);
   }, [offset, limit, refreshToken]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(filterStorageKey, JSON.stringify({ query, severity, status, limit }));
+    } catch {
+      // Ignore storage failures (private browsing/quota).
+    }
+  }, [filterStorageKey, query, severity, status, limit]);
 
   const allSelected = rows.length > 0 && rows.every((finding) => selected.includes(finding.id));
   const toggleAll = () => {

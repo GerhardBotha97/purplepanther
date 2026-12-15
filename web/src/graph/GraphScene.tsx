@@ -622,6 +622,7 @@ export function GraphScene(props: GraphSceneProps) {
         }
       }
 
+      const cameraDistance = camera.position.distanceTo(controls.target);
       for (const [id, element] of runtime.labels) {
         const visual = runtime.nodeById.get(id);
         if (!visual) {
@@ -636,7 +637,8 @@ export function GraphScene(props: GraphSceneProps) {
         const x = (tempVec.x * 0.5 + 0.5) * runtime.width;
         const y = (-tempVec.y * 0.5 + 0.5) * runtime.height;
         element.style.transform = `translate(-50%, -50%) translate3d(${x}px, ${y}px, 0)`;
-        element.style.opacity = "1";
+        const hideHubLabel = element.classList.contains("fg-label-hub") && cameraDistance > 135;
+        element.style.opacity = hideHubLabel ? "0" : "1";
       }
 
       renderer.render(scene, camera);
