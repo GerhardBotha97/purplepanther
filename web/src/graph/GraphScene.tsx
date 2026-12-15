@@ -232,6 +232,11 @@ function computeFit(runtime: SceneRuntime, nodes: GraphNode[]): { position: THRE
     halfHeight = Math.max(halfHeight, Math.abs(tempVec.dot(up)) + 4);
     halfDepth = Math.max(halfDepth, Math.abs(tempVec.dot(direction)));
   }
+  // Leave breathing room on the right for the insights/detail glass panel by
+  // shifting the camera target slightly along the screen-right axis.
+  const panelShift = halfWidth * 0.12;
+  target.addScaledVector(right, panelShift);
+  halfWidth += panelShift;
   const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(runtime.camera.fov / 2));
   const aspect = Math.max(runtime.camera.aspect, 0.55);
   const verticalDistance = halfHeight / tanHalfFov + halfDepth;
