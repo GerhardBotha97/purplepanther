@@ -41,6 +41,7 @@ type Options struct {
 	PublicURL         string
 	BetterleaksConfig string
 	DemoRoot          string
+	SyftBinary        string
 	Enforce           bool
 	Notifier          *notify.Notifier
 	SecretBox         *secret.Box
@@ -739,6 +740,7 @@ func (w *worker) runSupplyChain(ctx context.Context, log *slog.Logger, organizat
 	if err != nil {
 		return supplySummary{}, err
 	}
+	inventory = w.enrichInventoryWithSyft(ctx, log, inventory, workspace)
 	advisories, err := w.loadAdvisories(ctx)
 	if err != nil {
 		return supplySummary{}, err

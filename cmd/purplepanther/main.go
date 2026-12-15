@@ -176,6 +176,7 @@ func runWorker(cfg config.Config, log *slog.Logger) error {
 		SecretBox:    box,
 		GitHub:       gh,
 		Secrets:      betterleaks.New(cfg.BetterleaksBinary),
+		SyftBinary:   cfg.SyftBinary,
 		WorkspaceDir: cfg.WorkspaceDir,
 		CheckName:    cfg.GitHubCheckName,
 		AICheckName:  cfg.GitHubAICheckName,

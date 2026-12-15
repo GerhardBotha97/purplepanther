@@ -74,6 +74,7 @@ type Config struct {
 	RunnerConcurrency    int
 	RunnerRequireDigest  bool
 	OSVBaseURL           string
+	SyftBinary           string
 }
 
 // Load reads configuration from the environment and applies local-development
@@ -127,6 +128,7 @@ func Load() (Config, error) {
 		RunnerImageRust:     env("PURPLEPANTHER_RUNNER_IMAGE_RUST", "rust:1-alpine"),
 		RunnerRequireDigest: envBool("PURPLEPANTHER_RUNNER_REQUIRE_DIGEST", false),
 		OSVBaseURL:          env("PURPLEPANTHER_OSV_BASE_URL", "https://api.osv.dev"),
+		SyftBinary:          env("PURPLEPANTHER_SYFT_BINARY", "syft"),
 	}
 
 	var err error
