@@ -254,13 +254,16 @@ func (w *worker) refreshPRComment(ctx context.Context, log *slog.Logger, remedia
 		actionURL, copyFixURL = w.remediationLinks(remediation.ID)
 	}
 	body := remediate.RenderComment(commentDataFromRemediation(remediation, actionURL, copyFixURL, consoleURL))
-	comment, err := w.opts.GitHub.UpsertIssueComment(ctx, owner, repo, remediation.PullRequestNumber, token, remediate.PRCommentMarker, body)
+	target, err := w.st.GetRepositoryTarget(ctx, remediation.RepositoryID)
 	if err != nil {
-		log.Warn("update pull request comment failed", "error", err)
+		log.Warn("load repository target for comment refresh failed", "error", err)
 		return
 	}
-	if remediation.ID != "" {
-		_ = w.st.UpdateRemediationComment(ctx, remediation.ID, comment.ID, comment.HTMLURL, body)
+	if _, err := w.st.EnqueueOutbox(ctx, target.OrganizationID, "github.pr_comment_refresh", prCommentRefreshOutboxPayload{
+		InstallationID: target.InstallationID, Owner: owner, Repo: repo, Number: remediation.PullRequestNumber,
+		RemediationID: remediation.ID, RepositoryID: remediation.RepositoryID, Body: body, Marker: remediate.PRCommentMarker,
+	}); err != nil {
+		log.Warn("enqueue pull request comment refresh failed", "error", err)
 	}
-	_ = w.st.UpdatePullRequestReviewComment(ctx, remediation.RepositoryID, remediation.PullRequestNumber, comment.ID, comment.HTMLURL, body)
+	_ = token
 }

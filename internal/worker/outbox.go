@@ -53,6 +53,8 @@ func (w *worker) drainOutbox(ctx context.Context, log *slog.Logger) {
 		switch msg.Topic {
 		case "github.pr_comment":
 			publishErr = w.publishPRCommentOutbox(ctx, log, msg)
+		case "github.pr_comment_refresh":
+			publishErr = w.publishPRCommentRefreshOutbox(ctx, log, msg)
 		default:
 			publishErr = fmt.Errorf("unknown outbox topic %q", msg.Topic)
 		}
@@ -67,6 +69,39 @@ func (w *worker) drainOutbox(ctx context.Context, log *slog.Logger) {
 			log.Error("complete outbox failed", "message_id", msg.ID, "error", err)
 		}
 	}
+}
+
+type prCommentRefreshOutboxPayload struct {
+	InstallationID int64  `json:"installation_id"`
+	Owner          string `json:"owner"`
+	Repo           string `json:"repo"`
+	Number         int    `json:"number"`
+	RemediationID  string `json:"remediation_id"`
+	RepositoryID   string `json:"repository_id"`
+	Body           string `json:"body"`
+	Marker         string `json:"marker"`
+}
+
+func (w *worker) publishPRCommentRefreshOutbox(ctx context.Context, log *slog.Logger, msg store.OutboxMessage) error {
+	var payload prCommentRefreshOutboxPayload
+	if err := json.Unmarshal(msg.Payload, &payload); err != nil {
+		return fmt.Errorf("decode pr comment refresh payload: %w", err)
+	}
+	token, _, err := w.opts.GitHub.InstallationToken(ctx, payload.InstallationID)
+	if err != nil {
+		return fmt.Errorf("get installation token: %w", err)
+	}
+	comment, err := w.opts.GitHub.UpsertIssueComment(ctx, payload.Owner, payload.Repo, payload.Number, token, payload.Marker, payload.Body)
+	if err != nil {
+		return fmt.Errorf("refresh pull request comment: %w", err)
+	}
+	if payload.RemediationID != "" {
+		if err := w.st.UpdateRemediationComment(ctx, payload.RemediationID, comment.ID, comment.HTMLURL, payload.Body); err != nil {
+			log.Warn("record remediation comment failed", "error", err)
+		}
+	}
+	_ = w.st.UpdatePullRequestReviewComment(ctx, payload.RepositoryID, payload.Number, comment.ID, comment.HTMLURL, payload.Body)
+	return nil
 }
 
 func (w *worker) publishPRCommentOutbox(ctx context.Context, log *slog.Logger, msg store.OutboxMessage) error {
