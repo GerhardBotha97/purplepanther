@@ -6,6 +6,40 @@ import (
 	"fmt"
 )
 
+// SyncedAdvisory is a non-withdrawn advisory row from a synced generation.
+type SyncedAdvisory struct {
+	ID       string
+	Summary  string
+	Details  string
+	Aliases  []byte
+	Severity []byte
+	Affected []byte
+}
+
+// ListSyncedAdvisories returns active (non-withdrawn) advisories synced from
+// OSV, newest modified first.
+func (s *Store) ListSyncedAdvisories(ctx context.Context) ([]SyncedAdvisory, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, COALESCE(summary, ''), COALESCE(details, ''), aliases, severity, affected
+		FROM advisories
+		WHERE source = 'osv' AND withdrawn_at IS NULL
+		ORDER BY modified_at DESC NULLS LAST, id
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list synced advisories: %w", err)
+	}
+	defer rows.Close()
+	var out []SyncedAdvisory
+	for rows.Next() {
+		var record SyncedAdvisory
+		if err := rows.Scan(&record.ID, &record.Summary, &record.Details, &record.Aliases, &record.Severity, &record.Affected); err != nil {
+			return nil, fmt.Errorf("scan synced advisory: %w", err)
+		}
+		out = append(out, record)
+	}
+	return out, rows.Err()
+}
+
 // OSVPackage is a distinct inventory package version to query against OSV.
 type OSVPackage struct {
 	Ecosystem string

@@ -739,7 +739,7 @@ func (w *worker) runSupplyChain(ctx context.Context, log *slog.Logger, organizat
 	if err != nil {
 		return supplySummary{}, err
 	}
-	advisories, err := sca.LoadAdvisories()
+	advisories, err := w.loadAdvisories(ctx)
 	if err != nil {
 		return supplySummary{}, err
 	}
