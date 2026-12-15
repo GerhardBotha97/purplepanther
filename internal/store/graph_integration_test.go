@@ -74,6 +74,45 @@ func TestOutboxIntegration(t *testing.T) {
 	if final.Status != "succeeded" || final.ProcessedAt == nil {
 		t.Fatalf("unexpected final outbox state: %+v", final)
 	}
+
+	// A permanently failing message is dead-lettered after max attempts.
+	deadID, err := st.EnqueueOutbox(ctx, orgID, "test.dead", map[string]string{"key": "dead"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.pool.Exec(context.Background(), `DELETE FROM outbox WHERE id = $1`, deadID)
+	if _, err := st.pool.Exec(ctx, `UPDATE outbox SET available_at = now() WHERE id = $1`, deadID); err != nil {
+		t.Fatal(err)
+	}
+	for attempt := 1; attempt <= outboxMaxAttempts; attempt++ {
+		if _, err := st.pool.Exec(ctx, `UPDATE outbox SET status = 'pending', available_at = now() WHERE id = $1`, deadID); err != nil {
+			t.Fatal(err)
+		}
+		msgs, err := st.ClaimOutbox(ctx, 50, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var msg *OutboxMessage
+		for i := range msgs {
+			if msgs[i].ID == deadID {
+				msg = &msgs[i]
+				break
+			}
+		}
+		if msg == nil {
+			t.Fatalf("attempt %d: dead-letter test message not claimed", attempt)
+		}
+		if err := st.FailOutbox(ctx, deadID, msg.Attempts, "permanent error"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deadMessage, err := st.GetOutbox(ctx, deadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deadMessage.Status != "dead" || deadMessage.Attempts != outboxMaxAttempts {
+		t.Fatalf("expected dead-lettered outbox message, got %+v", deadMessage)
+	}
 }
 
 // TestGraphStoreIntegration runs only when PURPLEPANTHER_TEST_DATABASE_URL is
