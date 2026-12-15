@@ -3,6 +3,8 @@ package aisast
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,6 +21,8 @@ type OpenAIProvider struct {
 	Model     string
 	MaxTokens int
 	Client    *http.Client
+	UserAgent string
+	SessionID string
 }
 
 // NewOpenAIProvider constructs a provider with a bounded HTTP client.
@@ -32,7 +36,16 @@ func NewOpenAIProvider(baseURL, apiKey, model string, timeout time.Duration) *Op
 		Model:     model,
 		MaxTokens: 4096,
 		Client:    &http.Client{Timeout: timeout},
+		UserAgent: "purplepanther/1.0",
 	}
+}
+
+func newOpenCodeSessionID() string {
+	var buf [12]byte
+	if _, err := rand.Read(buf[:]); err == nil {
+		return "ses_" + hex.EncodeToString(buf[:])
+	}
+	return fmt.Sprintf("ses_%d", time.Now().UnixNano())
 }
 
 // Complete sends one system/user prompt and returns the assistant text.
@@ -127,6 +140,14 @@ func (p *OpenAIProvider) complete(ctx context.Context, messages []Message, tools
 		return ToolCompletion{}, fmt.Errorf("create model request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	userAgent := p.UserAgent
+	if userAgent == "" {
+		userAgent = "purplepanther/1.0"
+	}
+	req.Header.Set("User-Agent", userAgent)
+	if p.SessionID != "" {
+		req.Header.Set("x-opencode-session", p.SessionID)
+	}
 	if p.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+p.APIKey)
 	}

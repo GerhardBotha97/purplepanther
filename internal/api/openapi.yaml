@@ -97,7 +97,7 @@ components:
       properties:
         provider:
           type: string
-          enum: [openai, anthropic, openrouter, ollama, opencode, google, deepseek, groq, mistral, xai, together, lmstudio, vllm, custom]
+          enum: [openai, anthropic, openrouter, ollama, opencode, opencode-go, google, deepseek, groq, mistral, xai, together, lmstudio, vllm, custom]
         enabled: { type: boolean }
         base_url: { type: string }
         model: { type: string }
@@ -384,7 +384,7 @@ paths:
               properties:
                 provider:
                   type: string
-                  enum: [openai, anthropic, openrouter, ollama, opencode, google, deepseek, groq, mistral, xai, together, lmstudio, vllm, custom]
+                  enum: [openai, anthropic, openrouter, ollama, opencode, opencode-go, google, deepseek, groq, mistral, xai, together, lmstudio, vllm, custom]
                 enabled: { type: boolean }
                 base_url: { type: string }
                 model: { type: string }
@@ -410,7 +410,7 @@ paths:
               properties:
                 provider:
                   type: string
-                  enum: [openai, anthropic, openrouter, ollama, opencode, google, deepseek, groq, mistral, xai, together, lmstudio, vllm, custom]
+                  enum: [openai, anthropic, openrouter, ollama, opencode, opencode-go, google, deepseek, groq, mistral, xai, together, lmstudio, vllm, custom]
                 base_url: { type: string }
                 api_key:
                   type: string

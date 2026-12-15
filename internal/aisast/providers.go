@@ -20,6 +20,7 @@ const (
 	ProviderOpenRouter = "openrouter"
 	ProviderOllama     = "ollama"
 	ProviderOpenCode   = "opencode"
+	ProviderOpenCodeGo = "opencode-go"
 	ProviderGoogle     = "google"
 	ProviderDeepSeek   = "deepseek"
 	ProviderGroq       = "groq"
@@ -37,6 +38,7 @@ var providerProtocols = map[string]string{
 	ProviderOpenRouter: "openai",
 	ProviderOllama:     "openai",
 	ProviderOpenCode:   "openai",
+	ProviderOpenCodeGo: "openai",
 	ProviderGoogle:     "openai",
 	ProviderDeepSeek:   "openai",
 	ProviderGroq:       "openai",
@@ -53,6 +55,7 @@ var providerKeyRequired = map[string]bool{
 	ProviderAnthropic:  true,
 	ProviderOpenRouter: true,
 	ProviderOpenCode:   true,
+	ProviderOpenCodeGo: true,
 	ProviderGoogle:     true,
 	ProviderDeepSeek:   true,
 	ProviderGroq:       true,
@@ -102,11 +105,16 @@ type ModelInfo struct {
 // NewProvider builds the adapter for a provider. Unknown provider ids fall back
 // to the OpenAI-compatible adapter so custom gateways keep working.
 func NewProvider(provider, baseURL, apiKey, model string, timeout time.Duration) (Provider, error) {
-	switch ProviderProtocol(provider) {
+	normalized := NormalizeProvider(provider)
+	switch ProviderProtocol(normalized) {
 	case "anthropic":
 		return NewAnthropicProvider(baseURL, apiKey, model, timeout), nil
 	default:
-		return NewOpenAIProvider(baseURL, apiKey, model, timeout), nil
+		p := NewOpenAIProvider(baseURL, apiKey, model, timeout)
+		if normalized == ProviderOpenCodeGo {
+			p.SessionID = newOpenCodeSessionID()
+		}
+		return p, nil
 	}
 }
 

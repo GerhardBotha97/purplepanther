@@ -1301,9 +1301,10 @@ func (s *Server) updateModelSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	providerChanged := existing.Provider != "" && aisast.NormalizeProvider(existing.Provider) != provider
+	credentialsChanged := providerChanged && providerCredentialFamily(existing.Provider) != providerCredentialFamily(provider)
 	ciphertext := existing.APIKeyCiphertext
 	last4 := existing.APIKeyLast4
-	if providerChanged || body.ClearAPIKey {
+	if credentialsChanged || body.ClearAPIKey {
 		ciphertext = ""
 		last4 = ""
 	}
@@ -1345,7 +1346,7 @@ func (s *Server) updateModelSettings(w http.ResponseWriter, r *http.Request) {
 		"base_url":        baseURL,
 		"model":           model,
 		"api_key_last4":   last4,
-		"api_key_cleared": body.ClearAPIKey || providerChanged,
+		"api_key_cleared": body.ClearAPIKey || credentialsChanged,
 	})
 	updated, _ := s.store.GetModelSettings(ctx, orgID)
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1391,7 +1392,7 @@ func (s *Server) listModelOptions(w http.ResponseWriter, r *http.Request) {
 	apiKey := strings.TrimSpace(body.APIKey)
 	if apiKey == "" && s.store != nil {
 		if orgID, err := s.store.DefaultOrganizationID(ctx); err == nil {
-			if existing, err := s.store.GetModelSettings(ctx, orgID); err == nil && aisast.NormalizeProvider(existing.Provider) == provider && existing.APIKeyCiphertext != "" {
+			if existing, err := s.store.GetModelSettings(ctx, orgID); err == nil && providerCredentialFamily(existing.Provider) == providerCredentialFamily(provider) && existing.APIKeyCiphertext != "" {
 				if s.box == nil {
 					writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "secret encryption is not configured"})
 					return
@@ -1426,6 +1427,19 @@ func keyLast4(key string) string {
 		return ""
 	}
 	return key[len(key)-4:]
+}
+
+// providerCredentialFamily groups providers that use the same vendor API key.
+// Switching between OpenCode Zen and OpenCode Go therefore keeps the stored
+// key instead of forcing the operator to paste the same OpenCode key again.
+func providerCredentialFamily(provider string) string {
+	normalized := aisast.NormalizeProvider(provider)
+	switch normalized {
+	case aisast.ProviderOpenCode, aisast.ProviderOpenCodeGo:
+		return aisast.ProviderOpenCode
+	default:
+		return normalized
+	}
 }
 
 func (s *Server) aiRuns(w http.ResponseWriter, r *http.Request) {

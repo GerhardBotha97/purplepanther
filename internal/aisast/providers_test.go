@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -64,7 +65,7 @@ func TestListAnthropicModels(t *testing.T) {
 }
 
 func TestProviderCatalog(t *testing.T) {
-	for _, provider := range []string{ProviderOpenAI, ProviderAnthropic, ProviderOpenRouter, ProviderOllama, ProviderOpenCode, ProviderCustom} {
+	for _, provider := range []string{ProviderOpenAI, ProviderAnthropic, ProviderOpenRouter, ProviderOllama, ProviderOpenCode, ProviderOpenCodeGo, ProviderCustom} {
 		if !ProviderValid(provider) {
 			t.Errorf("provider %q is not valid", provider)
 		}
@@ -75,7 +76,39 @@ func TestProviderCatalog(t *testing.T) {
 	if ProviderProtocol(ProviderOpenRouter) != "openai" {
 		t.Fatal("openrouter should use the openai protocol")
 	}
+	if ProviderProtocol(ProviderOpenCodeGo) != "openai" {
+		t.Fatal("opencode-go should use the openai protocol")
+	}
+	if !ProviderRequiresKey(ProviderOpenCodeGo) {
+		t.Fatal("opencode-go should require a key")
+	}
 	if ProviderRequiresKey(ProviderOllama) {
 		t.Fatal("ollama should not require a key")
+	}
+}
+
+func TestOpenCodeGoHeaders(t *testing.T) {
+	var gotUserAgent, gotSession string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUserAgent = r.Header.Get("User-Agent")
+		gotSession = r.Header.Get("x-opencode-session")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]string{"content": "ok"}}},
+			"usage":   map[string]int{"prompt_tokens": 1, "completion_tokens": 1},
+		})
+	}))
+	defer server.Close()
+	provider, err := NewProvider(ProviderOpenCodeGo, server.URL, "key", "deepseek-v4.1-flash", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.Complete(context.Background(), Prompt{System: "s", User: "u"}); err != nil {
+		t.Fatal(err)
+	}
+	if gotUserAgent != "purplepanther/1.0" {
+		t.Fatalf("unexpected user agent: %q", gotUserAgent)
+	}
+	if !strings.HasPrefix(gotSession, "ses_") {
+		t.Fatalf("missing OpenCode Go session header: %q", gotSession)
 	}
 }

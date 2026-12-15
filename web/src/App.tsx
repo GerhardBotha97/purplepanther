@@ -445,6 +445,18 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
     models: ["deepseek-v4-flash", "glm-5", "kimi-k2.5", "minimax-m2.5", "qwen3-coder"],
   },
   {
+    id: "opencode-go",
+    label: "OpenCode Go",
+    short: "GO",
+    color: "#0ea5e9",
+    baseUrl: "https://opencode.ai/inference/go/openai/v1",
+    protocol: "openai",
+    kind: "gateway",
+    keyRequired: true,
+    hint: "OpenCode Go subscription through its OpenAI Chat Completions endpoint. The stored OpenCode key is kept when switching from OpenCode Zen.",
+    models: ["deepseek-v4.1-flash", "deepseek-v4-pro", "kimi-k3", "glm-5.3", "gpt-6-luna", "qwen3.8-flash"],
+  },
+  {
     id: "google",
     label: "Google Gemini",
     short: "GG",
@@ -3202,6 +3214,10 @@ function GuidancePage({
   );
 }
 
+function providerCredentialFamily(provider: string): string {
+  return provider === "opencode" || provider === "opencode-go" ? "opencode" : provider;
+}
+
 function SettingsPage({
   settings,
   principal,
@@ -3245,8 +3261,11 @@ function SettingsPage({
   }, [loadModel]);
 
   const preset = PROVIDER_PRESETS.find((item) => item.id === model?.provider) ?? PROVIDER_PRESETS[0];
-  const providerChanged = !!model && savedProvider !== "" && model.provider !== savedProvider;
-  const needsNewKey = !!model && providerChanged && preset.keyRequired && !apiKey.trim();
+  const credentialsChanged = !!model
+    && savedProvider !== ""
+    && model.provider !== savedProvider
+    && providerCredentialFamily(model.provider) !== providerCredentialFamily(savedProvider);
+  const needsNewKey = !!model && credentialsChanged && preset.keyRequired && !apiKey.trim();
   const missingStoredKey = !!model && model.enabled && preset.keyRequired && !model.api_key_set && !apiKey.trim();
   const clearingRequiredKey = !!model && clearKey && preset.keyRequired && !apiKey.trim();
   const canSaveModel = !!model
@@ -3256,7 +3275,7 @@ function SettingsPage({
     && !clearingRequiredKey;
   const canLoadModels = !!model
     && model.base_url.trim() !== ""
-    && (!preset.keyRequired || !!apiKey.trim() || (!providerChanged && model.api_key_set));
+    && (!preset.keyRequired || !!apiKey.trim() || (!credentialsChanged && model.api_key_set));
   const suggestions: { id: string; name?: string }[] = models.length > 0 ? models : preset.models.map((id) => ({ id }));
 
   const selectProvider = (next: ProviderPreset) => {
@@ -3431,7 +3450,7 @@ function SettingsPage({
                     type={showKey ? "text" : "password"}
                     value={apiKey}
                     onChange={(event) => setAPIKey(event.target.value)}
-                    placeholder={model.api_key_set && !providerChanged ? (model.api_key_last4 ? `Saved (••••${model.api_key_last4}); leave blank to keep` : "Saved key; leave blank to keep") : "Enter the provider API key"}
+                    placeholder={model.api_key_set && !credentialsChanged ? (model.api_key_last4 ? `Saved (••••${model.api_key_last4}); leave blank to keep` : "Saved key; leave blank to keep") : "Enter the provider API key"}
                     autoComplete="new-password"
                     spellCheck={false}
                   />
@@ -3449,7 +3468,7 @@ function SettingsPage({
                 ) : clearingRequiredKey ? (
                   <small className="field-warning">Enter a replacement key before removing the stored key.</small>
                 ) : (
-                  <small>{model.api_key_set && !providerChanged ? (model.api_key_last4 ? `Stored key ending in ${model.api_key_last4}.` : "A stored API key is configured.") : "Keys are encrypted at rest."}</small>
+                  <small>{model.api_key_set && !credentialsChanged ? (model.api_key_last4 ? `Stored key ending in ${model.api_key_last4}.` : "A stored API key is configured.") : "Keys are encrypted at rest."}</small>
                 )}
               </label>
               <label>
@@ -3486,7 +3505,7 @@ function SettingsPage({
               </label>
             </div>
 
-            {model.api_key_set && !providerChanged ? (
+            {model.api_key_set && !credentialsChanged ? (
               <label className="checkbox-row">
                 <input
                   type="checkbox"
