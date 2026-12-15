@@ -40,6 +40,22 @@ func TestOSVQueryBatch(t *testing.T) {
 	}
 }
 
+func TestOSVQueryForPackage(t *testing.T) {
+	cases := map[string]string{
+		"npm": "npm", "PyPI": "PyPI", "pip": "PyPI", "Go": "Go",
+		"crates.io": "crates.io", "nuget": "NuGet", "unknown-eco": "unknown-eco",
+	}
+	for input, want := range cases {
+		if got := OSVEcosystem(input); got != want {
+			t.Errorf("OSVEcosystem(%q) = %q, want %q", input, got, want)
+		}
+	}
+	query := OSVQueryForPackage("pip", " requests ", "2.31.0")
+	if query.Package.Ecosystem != "PyPI" || query.Package.Name != "requests" || query.Version != "2.31.0" {
+		t.Fatalf("unexpected query: %+v", query)
+	}
+}
+
 func TestOSVQueryBatchValidatesCount(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"results":[]}`))

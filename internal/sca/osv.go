@@ -20,6 +20,39 @@ type OSVQuery struct {
 	Version string `json:"version"`
 }
 
+// OSVEcosystem maps PurplePanther inventory ecosystems to OSV ecosystem names.
+func OSVEcosystem(ecosystem string) string {
+	switch strings.ToLower(strings.TrimSpace(ecosystem)) {
+	case "npm":
+		return "npm"
+	case "pypi", "pip":
+		return "PyPI"
+	case "go", "gomod", "go modules":
+		return "Go"
+	case "cargo", "crates.io":
+		return "crates.io"
+	case "maven":
+		return "Maven"
+	case "nuget":
+		return "NuGet"
+	case "rubygems", "bundler":
+		return "RubyGems"
+	case "packagist", "composer":
+		return "Packagist"
+	default:
+		return strings.TrimSpace(ecosystem)
+	}
+}
+
+// OSVQueryForPackage builds a querybatch entry for a package/version pair.
+func OSVQueryForPackage(ecosystem, name, version string) OSVQuery {
+	var query OSVQuery
+	query.Package.Ecosystem = OSVEcosystem(ecosystem)
+	query.Package.Name = strings.TrimSpace(name)
+	query.Version = strings.TrimSpace(version)
+	return query
+}
+
 // OSVVulnerability is the subset of an OSV advisory used by PurplePanther.
 type OSVVulnerability struct {
 	ID       string   `json:"id"`
