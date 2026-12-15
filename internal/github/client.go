@@ -241,8 +241,8 @@ func (c *Client) DownloadTarball(ctx context.Context, owner, repo, ref, token st
 
 // CheckRunRequest creates or updates a GitHub check run.
 type CheckRunRequest struct {
-	Name        string       `json:"name"`
-	HeadSHA     string       `json:"head_sha"`
+	Name        string       `json:"name,omitempty"`
+	HeadSHA     string       `json:"head_sha,omitempty"`
 	DetailsURL  string       `json:"details_url,omitempty"`
 	ExternalID  string       `json:"external_id,omitempty"`
 	Status      string       `json:"status,omitempty"`

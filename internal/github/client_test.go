@@ -198,3 +198,34 @@ func TestCommitSHA(t *testing.T) {
 		t.Fatalf("unexpected sha: %q", sha)
 	}
 }
+
+func TestUpdateCheckRunOmitsName(t *testing.T) {
+	var body map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPatch {
+			t.Errorf("unexpected method: %s", r.Method)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer server.Close()
+
+	if err := testClient(server).UpdateCheckRun(context.Background(), "o", "r", 7, "token", CheckRunRequest{
+		Conclusion: "neutral",
+		Output:     &CheckOutput{Title: "PurplePanther Security", Summary: "done"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := body["name"]; ok {
+		t.Fatalf("update request must not blank the check name: %+v", body)
+	}
+	if _, ok := body["head_sha"]; ok {
+		t.Fatalf("update request should not send an empty head_sha: %+v", body)
+	}
+	if body["conclusion"] != "neutral" {
+		t.Fatalf("missing conclusion: %+v", body)
+	}
+}
