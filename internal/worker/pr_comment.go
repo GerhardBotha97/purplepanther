@@ -84,6 +84,73 @@ func (w *worker) publishPRComment(ctx context.Context, log *slog.Logger, payload
 			log.Warn("record remediation comment failed", "error", err)
 		}
 	}
+
+	title := payload.Title
+	htmlURL := payload.HTMLURL
+	author := payload.Author
+	state := strings.ToLower(strings.TrimSpace(payload.State))
+	draft := payload.Draft
+	if title == "" || htmlURL == "" || author == "" || state == "" {
+		if pr, prErr := w.opts.GitHub.GetPullRequest(ctx, payload.Owner, payload.Repo, payload.Number, token); prErr == nil {
+			if title == "" {
+				title = pr.Title
+			}
+			if htmlURL == "" {
+				htmlURL = pr.HTMLURL
+			}
+			if author == "" {
+				author = pr.User.Login
+			}
+			if state == "" {
+				state = strings.ToLower(strings.TrimSpace(pr.State))
+				if pr.Merged {
+					state = "merged"
+				}
+			}
+			draft = draft || pr.Draft
+		} else {
+			log.Warn("load pull request metadata failed", "error", prErr)
+		}
+	}
+	if title == "" {
+		title = fmt.Sprintf("Pull request #%d", payload.Number)
+	}
+	if htmlURL == "" {
+		htmlURL = fmt.Sprintf("https://github.com/%s/%s/pull/%d", payload.Owner, payload.Repo, payload.Number)
+	}
+	if state == "" {
+		state = "open"
+	}
+	critical, high, medium, low, informational, highest := summarizePullRequestFindings(findings)
+	if err := w.st.UpsertPullRequestReview(ctx, store.PullRequestReviewRecord{
+		OrganizationID:     payload.OrganizationID,
+		RepositoryID:       payload.RepositoryID,
+		Number:             payload.Number,
+		Title:              title,
+		HTMLURL:            htmlURL,
+		Author:             author,
+		HeadRef:            payload.HeadRef,
+		BaseRef:            payload.BaseRef,
+		HeadRevision:       payload.HeadSHA,
+		State:              state,
+		Draft:              draft,
+		CommentID:          comment.ID,
+		CommentURL:         comment.HTMLURL,
+		CommentBody:        body,
+		ScanRunID:          scanRunID,
+		RemediationID:      remediation.ID,
+		FindingsCount:      len(findings),
+		CriticalCount:      critical,
+		HighCount:          high,
+		MediumCount:        medium,
+		LowCount:           low,
+		InformationalCount: informational,
+		HighestSeverity:    highest,
+		Actionable:         actionable,
+	}); err != nil {
+		log.Warn("record pull request review failed", "error", err)
+	}
+
 	_ = w.st.RecordAuditEvent(ctx, payload.OrganizationID, "worker", "pr_comment.published", payload.RepositoryID, map[string]any{
 		"pull_request_number": payload.Number,
 		"head_revision":       payload.HeadSHA,
@@ -102,6 +169,36 @@ func remediationActionsAllowed(findings []store.ScanRunFinding) bool {
 		maxSeverity = higherSeverity(maxSeverity, finding.Severity)
 	}
 	return len(findings) > 0 && severityRank(maxSeverity) >= severityRank("medium")
+}
+
+func summarizePullRequestFindings(findings []store.ScanRunFinding) (critical, high, medium, low, informational int, highest string) {
+	for _, finding := range findings {
+		switch strings.ToLower(strings.TrimSpace(finding.Severity)) {
+		case "critical":
+			critical++
+		case "high":
+			high++
+		case "medium", "moderate":
+			medium++
+		case "low":
+			low++
+		case "informational", "info":
+			informational++
+		}
+	}
+	switch {
+	case critical > 0:
+		highest = "critical"
+	case high > 0:
+		highest = "high"
+	case medium > 0:
+		highest = "medium"
+	case low > 0:
+		highest = "low"
+	case informational > 0:
+		highest = "informational"
+	}
+	return critical, high, medium, low, informational, highest
 }
 
 func (w *worker) remediationLinks(remediationID string) (string, string) {
@@ -197,4 +294,5 @@ func (w *worker) refreshPRComment(ctx context.Context, log *slog.Logger, remedia
 	if remediation.ID != "" {
 		_ = w.st.UpdateRemediationComment(ctx, remediation.ID, comment.ID, comment.HTMLURL, body)
 	}
+	_ = w.st.UpdatePullRequestReviewComment(ctx, remediation.RepositoryID, remediation.PullRequestNumber, comment.ID, comment.HTMLURL, body)
 }

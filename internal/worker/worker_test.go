@@ -8,6 +8,25 @@ import (
 	"github.com/purplepanther/purplepanther/internal/store"
 )
 
+func TestSummarizePullRequestFindings(t *testing.T) {
+	findings := []store.ScanRunFinding{
+		{Severity: "low"},
+		{Severity: "moderate"},
+		{Severity: "high"},
+		{Severity: "critical"},
+		{Severity: "informational"},
+		{Severity: "unknown"},
+	}
+	critical, high, medium, low, informational, highest := summarizePullRequestFindings(findings)
+	if critical != 1 || high != 1 || medium != 1 || low != 1 || informational != 1 || highest != "critical" {
+		t.Fatalf("unexpected summary: %d/%d/%d/%d/%d highest=%q", critical, high, medium, low, informational, highest)
+	}
+	_, _, _, low, informational, highest = summarizePullRequestFindings([]store.ScanRunFinding{{Severity: "low"}, {Severity: "info"}})
+	if low != 1 || informational != 1 || highest != "low" {
+		t.Fatalf("unexpected low summary: %d/%d highest=%q", low, informational, highest)
+	}
+}
+
 func TestRemediationActionsAllowed(t *testing.T) {
 	cases := []struct {
 		name     string

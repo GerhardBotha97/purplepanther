@@ -675,6 +675,21 @@ paths:
         - $ref: '#/components/parameters/Offset'
       responses:
         '200': { description: License policy observations }
+  /api/v1/pull-requests:
+    get:
+      tags: [remediations]
+      description: Reviewed pull requests with managed PurplePanther comments.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+        - name: state
+          in: query
+          schema: { type: string, enum: [open, closed, merged, all], default: open }
+        - name: repository_id
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Pull requests with latest review comment metadata and severity counts }
   /api/v1/remediations:
     get:
       tags: [remediations]

@@ -13,9 +13,15 @@ import (
 // PullRequestInfo is the subset of pull request metadata used by remediation.
 type PullRequestInfo struct {
 	Number  int    `json:"number"`
+	Title   string `json:"title"`
 	HTMLURL string `json:"html_url"`
 	State   string `json:"state"`
-	Head    struct {
+	Merged  bool   `json:"merged"`
+	Draft   bool   `json:"draft"`
+	User    struct {
+		Login string `json:"login"`
+	} `json:"user"`
+	Head struct {
 		SHA  string      `json:"sha"`
 		Ref  string      `json:"ref"`
 		Repo *Repository `json:"repo"`

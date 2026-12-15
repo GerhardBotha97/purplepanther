@@ -27,6 +27,10 @@ working slice and the remaining gaps; it is not a production-readiness claim.
   only low/informational/unknown findings stay comment-only; medium-or-higher
   scans add a signed one-click **Fix now** link, a **Copy fix** prompt page for
   coding agents, and a console Remediations record.
+- Pull request review records for every PR scan comment, including open,
+  closed, and merged state updates from webhooks; a console **PRs** tab lists
+  open reviewed PRs with severity counts, remediation status, and direct links
+  to the PR and review comment.
 - Remediation job that opens a fix pull request against the PR head branch for
   deterministic fixes (fixed dependency versions in npm lockfiles/exact pins,
   pinned requirements.txt, go.mod/go.sum, Cargo.lock, and detected secret line

@@ -13,6 +13,11 @@ type ScanPullRequest struct {
 	BaseSHA        string `json:"base_sha"`
 	HeadRef        string `json:"head_ref,omitempty"`
 	BaseRef        string `json:"base_ref,omitempty"`
+	Title          string `json:"title,omitempty"`
+	HTMLURL        string `json:"html_url,omitempty"`
+	Author         string `json:"author,omitempty"`
+	State          string `json:"state,omitempty"`
+	Draft          bool   `json:"draft,omitempty"`
 	Action         string `json:"action"`
 }
 

@@ -70,6 +70,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/repositories/{id}/profile", s.requireRole(auth.RoleViewer, s.repositoryProfile))
 	mux.HandleFunc("POST /api/v1/repositories/{id}/scan", s.requireRole(auth.RoleMaintainer, s.enqueueRepositoryScan))
 	mux.HandleFunc("GET /api/v1/ecosystems", s.requireRole(auth.RoleViewer, s.ecosystems))
+	mux.HandleFunc("GET /api/v1/pull-requests", s.requireRole(auth.RoleViewer, s.pullRequests))
 	mux.HandleFunc("GET /api/v1/remediations", s.requireRole(auth.RoleViewer, s.remediations))
 	mux.HandleFunc("GET /api/v1/remediations/{id}", s.requireRole(auth.RoleViewer, s.remediationDetail))
 	mux.HandleFunc("GET /api/v1/remediations/{id}/fix-prompt", s.requireRole(auth.RoleViewer, s.remediationFixPrompt))
@@ -1721,6 +1722,20 @@ func (s *Server) githubWebhook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid pull_request event"})
 		return
 	}
+	if event.Action == "closed" {
+		state := "closed"
+		if event.PullRequest.Merged {
+			state = "merged"
+		}
+		if err := s.store.UpdatePullRequestReviewState(ctx, event.Repository.ID, event.Number, state); err != nil {
+			mark("failed", err.Error())
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "pull request state update failed"})
+			return
+		}
+		mark("processed", "")
+		writeJSON(w, http.StatusAccepted, map[string]string{"status": "processed"})
+		return
+	}
 	if !github.IsScannableAction(event.Action) {
 		mark("ignored", "unsupported pull_request action")
 		writeJSON(w, http.StatusAccepted, map[string]string{"status": "ignored"})
@@ -1768,6 +1783,11 @@ func (s *Server) githubWebhook(w http.ResponseWriter, r *http.Request) {
 		BaseSHA:        event.PullRequest.Base.SHA,
 		HeadRef:        event.PullRequest.Head.Ref,
 		BaseRef:        event.PullRequest.Base.Ref,
+		Title:          event.PullRequest.Title,
+		HTMLURL:        event.PullRequest.HTMLURL,
+		Author:         event.PullRequest.User.Login,
+		State:          event.PullRequest.State,
+		Draft:          event.PullRequest.Draft,
 		Action:         event.Action,
 	})
 	if err != nil {

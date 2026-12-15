@@ -15,6 +15,7 @@ import {
   EyeOff,
   FileJson,
   FolderGit2,
+  GitPullRequest,
   KeyRound,
   Layers,
   LayoutDashboard,
@@ -222,6 +223,38 @@ type Remediation = {
   finished_at?: string;
   updated_at: string;
   items: RemediationItem[];
+};
+
+type PullRequestReview = {
+  id: string;
+  repository_id: string;
+  repository_name: string;
+  number: number;
+  title: string;
+  html_url: string;
+  author?: string;
+  head_ref?: string;
+  base_ref?: string;
+  head_revision?: string;
+  state: string;
+  draft: boolean;
+  comment_id?: number;
+  comment_url?: string;
+  findings_count: number;
+  critical_count: number;
+  high_count: number;
+  medium_count: number;
+  low_count: number;
+  informational_count: number;
+  highest_severity?: string;
+  actionable: boolean;
+  remediation_id?: string;
+  remediation_status?: string;
+  fix_pull_request_number?: number;
+  fix_pull_request_url?: string;
+  last_scanned_at: string;
+  created_at: string;
+  updated_at: string;
 };
 
 type APIToken = {
@@ -571,6 +604,7 @@ type Page =
   | "account"
   | "repositories"
   | "repository"
+  | "prs"
   | "findings"
   | "sast"
   | "guidance"
@@ -604,6 +638,7 @@ const navGroups: NavGroup[] = [
   {
     label: "Application Security",
     items: [
+      { id: "prs", label: "PRs", icon: GitPullRequest },
       { id: "findings", label: "All findings", icon: ShieldAlert },
       { id: "sast", label: "AI SAST", icon: Bot },
       { id: "guidance", label: "Review guidance", icon: BookOpenText },
@@ -643,6 +678,7 @@ const pageMeta: Record<Page, { title: string; subtitle: string }> = {
   account: { title: "Account", subtitle: "Password, active sessions, and personal security." },
   repositories: { title: "Repositories", subtitle: "Repository-scoped configuration and access." },
   repository: { title: "Repository", subtitle: "Policy, findings, and scan history for one repository." },
+  prs: { title: "Pull requests", subtitle: "Open pull requests with PurplePanther review comments." },
   findings: { title: "All findings", subtitle: "One triage queue across deterministic and AI analyzers." },
   sast: { title: "AI SAST", subtitle: "Advisory, evidence-backed security analysis." },
   guidance: { title: "Review guidance", subtitle: "Prompts, review focus, and false-positive exclusions for organization and repository scopes." },
@@ -661,7 +697,7 @@ const pageMeta: Record<Page, { title: string; subtitle: string }> = {
 };
 
 const hashPages = new Set<Page>([
-  "overview", "account", "repositories", "findings", "sast", "guidance",
+  "overview", "account", "repositories", "prs", "findings", "sast", "guidance",
   "sca", "secrets", "remediations", "dependencies", "ecosystems", "sboms",
   "licenses", "scans", "audit", "users", "tokens", "settings",
 ]);
@@ -725,6 +761,7 @@ function App() {
   const [sboms, setSBOMs] = useState<SBOM[]>([]);
   const [licenses, setLicenses] = useState<LicenseFinding[]>([]);
   const [remediations, setRemediations] = useState<Remediation[]>([]);
+  const [pullRequests, setPullRequests] = useState<PullRequestReview[]>([]);
   const [tokens, setTokens] = useState<APIToken[]>([]);
   const [users, setUsers] = useState<UserSummary[]>([]);
   const [sessions, setSessions] = useState<UserSession[]>([]);
@@ -758,7 +795,7 @@ function App() {
   const loadData = useCallback(async (me: Principal) => {
     const canMaintainNow = roleRank(me.role) >= 2;
     const canAdminNow = roleRank(me.role) >= 3;
-    const [overviewData, repositoryData, findingData, scanData, dependencyData, sbomData, licenseData, remediationData, settingsData, sessionData] =
+    const [overviewData, repositoryData, findingData, scanData, dependencyData, sbomData, licenseData, remediationData, pullRequestData, settingsData, sessionData] =
       await Promise.all([
         api<Overview>("/api/v1/overview"),
         api<{ repositories: Repository[] }>("/api/v1/repositories"),
@@ -768,6 +805,7 @@ function App() {
         api<{ sboms: SBOM[] }>("/api/v1/sboms"),
         api<{ licenses: LicenseFinding[] }>("/api/v1/licenses"),
         api<{ remediations: Remediation[] }>("/api/v1/remediations?limit=100"),
+        api<{ pull_requests: PullRequestReview[] }>("/api/v1/pull-requests?state=open&limit=100"),
         api<AppSettings>("/api/v1/settings"),
         api<{ sessions: UserSession[] }>("/api/v1/auth/sessions"),
       ]);
@@ -779,6 +817,7 @@ function App() {
     setSBOMs(sbomData.sboms ?? []);
     setLicenses(licenseData.licenses ?? []);
     setRemediations(remediationData.remediations ?? []);
+    setPullRequests(pullRequestData.pull_requests ?? []);
     setSettings(settingsData);
     setSessions(sessionData.sessions ?? []);
 
@@ -1088,6 +1127,7 @@ function App() {
             notify={notify}
           />
         ) : null}
+        {page === "prs" ? <PullRequestsPage pullRequests={pullRequests} /> : null}
         {page === "findings" ? (
           <FindingsPage
             title="All findings"
@@ -1781,6 +1821,129 @@ function RepositoriesPage({
               </div>
             </article>
           ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function pullRequestReviewStatus(pr: PullRequestReview): { label: string; tone: string } {
+  switch ((pr.remediation_status || "").toLowerCase()) {
+    case "offered":
+      return { label: "Fix offered", tone: "offered" };
+    case "queued":
+      return { label: "Fix queued", tone: "queued" };
+    case "running":
+      return { label: "Fix running", tone: "running" };
+    case "partial":
+      return { label: "Fix PR open", tone: "partial" };
+    case "succeeded":
+      return { label: "Fix PR ready", tone: "succeeded" };
+    case "manual_required":
+      return { label: "Manual review", tone: "manual_required" };
+    case "failed":
+      return { label: "Fix failed", tone: "failed" };
+    case "cancelled":
+      return { label: "Fix cancelled", tone: "cancelled" };
+    default:
+      if (pr.findings_count === 0) {
+        return { label: "Clean", tone: "succeeded" };
+      }
+      return { label: "Comment only", tone: "open" };
+  }
+}
+
+function PullRequestsPage({ pullRequests }: { pullRequests: PullRequestReview[] }) {
+  return (
+    <section className="panel">
+      <PanelHeading
+        title="Pull requests"
+        subtitle="Open pull requests where PurplePanther has published a review comment."
+        action={<span className="count-pill">{pullRequests.length} open</span>}
+      />
+      {pullRequests.length === 0 ? (
+        <EmptyPanel
+          icon={GitPullRequest}
+          title="No open pull requests"
+          body="When a pull request is opened in an onboarded repository, PurplePanther scans it and adds it here with links to the PR and its review comment."
+        />
+      ) : (
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Pull request</th>
+                <th>Review</th>
+                <th>Severity</th>
+                <th>Head</th>
+                <th>Last scanned</th>
+                <th>Links</th>
+              </tr>
+            </thead>
+            <tbody>
+              {pullRequests.map((pr) => {
+                const status = pullRequestReviewStatus(pr);
+                const severities = [
+                  { key: "critical", label: "critical", count: pr.critical_count },
+                  { key: "high", label: "high", count: pr.high_count },
+                  { key: "medium", label: "medium", count: pr.medium_count },
+                  { key: "low", label: "low", count: pr.low_count },
+                  { key: "informational", label: "info", count: pr.informational_count },
+                ].filter((item) => item.count > 0);
+                return (
+                  <tr key={pr.id}>
+                    <td>
+                      <a className="row-link" href={pr.html_url} target="_blank" rel="noreferrer">
+                        {pr.title || `Pull request #${pr.number}`}
+                      </a>
+                      <div className="subtle">
+                        <span className="mono">{pr.repository_name}#{pr.number}</span>
+                        {pr.author ? ` · @${pr.author}` : ""}
+                      </div>
+                    </td>
+                    <td>
+                      <div className="badge-row">
+                        <span className={`badge status-${status.tone}`}>{status.label}</span>
+                        {pr.draft ? <span className="chip chip-muted">Draft</span> : null}
+                      </div>
+                      <div className="subtle">{pr.findings_count} finding(s)</div>
+                    </td>
+                    <td>
+                      {severities.length > 0 ? (
+                        <div className="badge-row">
+                          {severities.map((item) => (
+                            <span className={`badge severity-${item.key}`} key={item.key}>
+                              {item.count} {item.label}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="subtle">None</span>
+                      )}
+                    </td>
+                    <td>
+                      <div className="mono">{pr.head_revision ? pr.head_revision.slice(0, 10) : "—"}</div>
+                      <div className="subtle mono">{pr.head_ref || "—"}</div>
+                    </td>
+                    <td className="subtle">{formatDate(pr.last_scanned_at)}</td>
+                    <td>
+                      <div className="badge-row">
+                        <a className="link" href={pr.html_url} target="_blank" rel="noreferrer">Open PR</a>
+                        {pr.comment_url ? (
+                          <a className="link" href={pr.comment_url} target="_blank" rel="noreferrer">View comment</a>
+                        ) : null}
+                        {pr.fix_pull_request_url ? (
+                          <a className="link" href={pr.fix_pull_request_url} target="_blank" rel="noreferrer">
+                            {pr.fix_pull_request_number ? `Fix PR #${pr.fix_pull_request_number}` : "Fix PR"}
+                          </a>
+                        ) : null}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       )}
     </section>

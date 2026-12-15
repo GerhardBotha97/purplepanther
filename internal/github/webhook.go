@@ -55,6 +55,15 @@ type PullRequestEvent struct {
 		} `json:"account"`
 	} `json:"installation"`
 	PullRequest struct {
+		Number  int    `json:"number"`
+		Title   string `json:"title"`
+		HTMLURL string `json:"html_url"`
+		State   string `json:"state"`
+		Merged  bool   `json:"merged"`
+		Draft   bool   `json:"draft"`
+		User    struct {
+			Login string `json:"login"`
+		} `json:"user"`
 		Head struct {
 			SHA  string      `json:"sha"`
 			Ref  string      `json:"ref"`
@@ -74,7 +83,10 @@ func ParsePullRequestEvent(body []byte) (PullRequestEvent, error) {
 	if err := json.Unmarshal(body, &event); err != nil {
 		return PullRequestEvent{}, fmt.Errorf("decode pull_request event: %w", err)
 	}
-	if event.Number == 0 || event.PullRequest.Head.SHA == "" || event.Repository.FullName == "" || event.Installation.ID == 0 {
+	if event.Number == 0 || event.Repository.FullName == "" || event.Installation.ID == 0 {
+		return PullRequestEvent{}, fmt.Errorf("pull_request event is missing required fields")
+	}
+	if event.Action != "closed" && event.PullRequest.Head.SHA == "" {
 		return PullRequestEvent{}, fmt.Errorf("pull_request event is missing required fields")
 	}
 	return event, nil
