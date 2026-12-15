@@ -246,6 +246,7 @@ func TestRenderCommentContainsAllFindingsAndFixNow(t *testing.T) {
 		RemediationID:     "rem-1",
 		RemediationStatus: "offered",
 		ActionURL:         "https://pp.example/api/v1/remediations/rem-1/action?token=abc",
+		CopyFixURL:        "https://pp.example/api/v1/remediations/rem-1/copy-fix?token=abc",
 		ConsoleURL:        "https://pp.example/#remediations",
 		UpdatedAt:         time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC),
 	}
@@ -258,6 +259,7 @@ func TestRenderCommentContainsAllFindingsAndFixNow(t *testing.T) {
 		"`app.py:4-5`",
 		"`secrets/a.txt:2`",
 		"[🔧 Fix now →](https://pp.example/api/v1/remediations/rem-1/action?token=abc)",
+		"[📋 Copy fix](https://pp.example/api/v1/remediations/rem-1/copy-fix?token=abc)",
 		"Open PurplePanther console",
 	} {
 		if !strings.Contains(body, want) {
@@ -280,5 +282,61 @@ func TestRenderCommentContainsAllFindingsAndFixNow(t *testing.T) {
 	}
 	if strings.Contains(updated, "Fix now") {
 		t.Fatalf("updated comment should not keep Fix now link:\n%s", updated)
+	}
+}
+
+func TestRenderCommentLowSeverityHasNoActions(t *testing.T) {
+	body := RenderComment(CommentData{
+		RepositoryName:    "acme/repo",
+		PullRequestNumber: 7,
+		HeadRevision:      "abc123",
+		Findings: []CommentFinding{
+			{Engine: "license", Title: "License policy: missing", Severity: "low", Path: "requirements.txt", StartLine: 1},
+			{Engine: "license", Title: "Informational", Severity: "informational", Path: "other.txt", StartLine: 1},
+		},
+		ConsoleURL: "https://pp.example/#findings",
+	})
+	if !strings.Contains(body, "License policy: missing") {
+		t.Fatalf("low finding missing from comment:\n%s", body)
+	}
+	if strings.Contains(body, "Fix now") || strings.Contains(body, "Copy fix") {
+		t.Fatalf("low-only scan must not include remediation actions:\n%s", body)
+	}
+	if !strings.Contains(body, "No medium, high, or critical findings") {
+		t.Fatalf("low-only scan should explain why no actions are attached:\n%s", body)
+	}
+}
+
+func TestRenderFixPrompt(t *testing.T) {
+	prompt := RenderFixPrompt(FixPromptData{
+		Repository:        "acme/repo",
+		PullRequestNumber: 4,
+		Revision:          "abcdef1234567890",
+		Findings: []FixPromptFinding{
+			{
+				Engine: "sca", Title: "Prototype pollution in lodash", Description: "Crafted paths mutate prototypes.",
+				Severity: "high", Path: "apps/package-lock.json", StartLine: 1,
+				Evidence: map[string]any{"package": "pkg:npm/lodash@4.17.20", "fixed_version": "4.17.21"},
+			},
+			{
+				Engine: "ai_sast", Title: "SQL injection", Description: "user_id is interpolated into SQL.",
+				Severity: "critical", CWE: "CWE-89", Path: "app.py", StartLine: 5, EndLine: 5,
+				Evidence: map[string]any{"remediation": "Use a parameterized query."},
+			},
+		},
+	})
+	for _, want := range []string{
+		"acme/repo", "pull request #4", "abcdef123456",
+		"Findings (2):", "[critical] SQL injection", "CWE-89",
+		"Location: app.py:5", "Suggested fix: Use a parameterized query.",
+		"Fixed version: 4.17.21", "Package: pkg:npm/lodash@4.17.20",
+		"run the relevant tests",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt missing %q:\n%s", want, prompt)
+		}
+	}
+	if strings.Index(prompt, "SQL injection") > strings.Index(prompt, "Prototype pollution") {
+		t.Fatalf("prompt findings should be sorted by severity:\n%s", prompt)
 	}
 }

@@ -2183,6 +2183,7 @@ function RemediationsPage({
   notify: (message: string) => void;
 }) {
   const [requesting, setRequesting] = useState<string | null>(null);
+  const [copying, setCopying] = useState<string | null>(null);
 
   const requestFix = async (id: string) => {
     if (!canMaintain) return;
@@ -2198,18 +2199,31 @@ function RemediationsPage({
     }
   };
 
+  const copyFix = async (id: string) => {
+    setCopying(id);
+    try {
+      const result = await api<{ prompt: string }>(`/api/v1/remediations/${id}/fix-prompt`);
+      await navigator.clipboard.writeText(result.prompt);
+      notify("Fix prompt copied");
+    } catch (cause) {
+      notify(cause instanceof Error ? cause.message : "Unable to copy fix prompt");
+    } finally {
+      setCopying(null);
+    }
+  };
+
   return (
     <section className="panel">
       <PanelHeading
         title="Remediations"
-        subtitle="Fix now offers posted to pull requests, generated fix pull requests, and manual follow-up recorded by PurplePanther."
+        subtitle="Medium-or-higher findings get Fix now and Copy fix actions; fix pull requests and manual follow-up are recorded here."
         action={<span className="count-pill">{remediations.length} records</span>}
       />
       {remediations.length === 0 ? (
         <EmptyPanel
           icon={Wrench}
           title="No remediation records yet"
-          body="Pull request scans publish a findings comment with Fix now. Requesting a fix records the remediation and its fix pull request here."
+          body="Pull request scans with medium-or-higher findings publish Fix now and Copy fix actions. Requesting a fix records the remediation and its fix pull request here."
         />
       ) : (
         <div className="remediation-list">
@@ -2236,6 +2250,16 @@ function RemediationsPage({
                     <a className="button secondary compact-button" href={remediation.fix_pull_request_url} target="_blank" rel="noreferrer">
                       {remediation.fix_pull_request_number ? `Fix PR #${remediation.fix_pull_request_number}` : "Fix pull request"}
                     </a>
+                  ) : null}
+                  {remediation.status === "offered" || remediation.status === "failed" ? (
+                    <button
+                      className="button secondary compact-button"
+                      disabled={copying === remediation.id}
+                      onClick={() => void copyFix(remediation.id)}
+                    >
+                      <Copy size={14} />
+                      {copying === remediation.id ? "Copying..." : "Copy fix"}
+                    </button>
                   ) : null}
                   {canMaintain && (remediation.status === "offered" || remediation.status === "failed") ? (
                     <button

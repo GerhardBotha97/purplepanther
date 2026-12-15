@@ -694,6 +694,26 @@ paths:
       responses:
         '200': { description: Remediation detail }
         '404': { description: Not found or out of scope }
+  /api/v1/remediations/{id}/fix-prompt:
+    get:
+      tags: [remediations]
+      description: Returns a ready-to-paste remediation prompt for the engineer's coding agent.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Fix prompt text }
+        '404': { description: Not found or out of scope }
+  /api/v1/remediations/{id}/copy-fix:
+    get:
+      tags: [remediations]
+      security: []
+      description: Signed Copy fix link target from the pull request comment. Renders the prompt without creating a branch or pull request.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: token, in: query, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Copy fix prompt page }
+        '403': { description: Invalid or expired action link }
   /api/v1/remediations/{id}/request:
     post:
       tags: [remediations]

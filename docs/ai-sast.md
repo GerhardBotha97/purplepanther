@@ -117,7 +117,9 @@ that can keep, downgrade, or drop candidate findings.
 ## Remediation
 
 When an operator has configured a model, the **Fix now** flow can request one
-bounded fix plan for each AI SAST finding. The model receives the finding and a
+bounded fix plan for each AI SAST finding. **Copy fix** provides the alternative
+path: a ready-to-paste remediation prompt for the engineer's coding agent that
+does not create a branch or pull request. The model receives the finding and a
 redacted target file with line numbers and returns line-range replacements. The
 plan is rejected unless every edit targets the finding's file, stays within the
 file, avoids secret-like content, and selects a real change. Accepted edits are

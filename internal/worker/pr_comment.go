@@ -21,9 +21,12 @@ func (w *worker) publishPRComment(ctx context.Context, log *slog.Logger, payload
 		return
 	}
 
+	actionable := remediationActionsAllowed(findings)
+
 	var remediation store.Remediation
 	actionURL := ""
-	if len(findings) > 0 {
+	copyFixURL := ""
+	if actionable {
 		items := make([]store.RemediationItem, 0, len(findings))
 		for _, finding := range findings {
 			items = append(items, store.RemediationItem{
@@ -54,15 +57,17 @@ func (w *worker) publishPRComment(ctx context.Context, log *slog.Logger, payload
 			return
 		}
 		if remediation.Status == "offered" {
-			actionURL = w.remediationActionURL(remediation.ID)
+			actionURL, copyFixURL = w.remediationLinks(remediation.ID)
 		}
+	} else if err := w.st.CancelOfferedRemediations(ctx, payload.RepositoryID, payload.Number, "Superseded because the latest revision has no medium-or-higher findings"); err != nil {
+		log.Warn("cancel previous remediation offers failed", "error", err)
 	}
 
-	consoleURL := strings.TrimRight(w.opts.PublicURL, "/") + "/#remediations"
-	if len(findings) == 0 {
-		consoleURL = strings.TrimRight(w.opts.PublicURL, "/") + "/#findings"
+	consoleURL := strings.TrimRight(w.opts.PublicURL, "/") + "/#findings"
+	if remediation.ID != "" {
+		consoleURL = strings.TrimRight(w.opts.PublicURL, "/") + "/#remediations"
 	}
-	data := commentDataFromScan(payload, findings, remediation, actionURL, consoleURL)
+	data := commentDataFromScan(payload, findings, remediation, actionURL, copyFixURL, consoleURL)
 	body := remediate.RenderComment(data)
 	comment, err := w.opts.GitHub.UpsertIssueComment(ctx, payload.Owner, payload.Repo, payload.Number, token, remediate.PRCommentMarker, body)
 	if err != nil {
@@ -88,19 +93,31 @@ func (w *worker) publishPRComment(ctx context.Context, log *slog.Logger, payload
 	})
 }
 
-func (w *worker) remediationActionURL(remediationID string) string {
+// remediationActionsAllowed reports whether a scan has at least one medium,
+// high, or critical finding. Low, informational, and unknown findings are
+// comment-only.
+func remediationActionsAllowed(findings []store.ScanRunFinding) bool {
+	maxSeverity := ""
+	for _, finding := range findings {
+		maxSeverity = higherSeverity(maxSeverity, finding.Severity)
+	}
+	return len(findings) > 0 && severityRank(maxSeverity) >= severityRank("medium")
+}
+
+func (w *worker) remediationLinks(remediationID string) (string, string) {
 	key := w.cfg.LinkSigningKey()
 	if key == "" || remediationID == "" {
-		return ""
+		return "", ""
 	}
 	token, err := remediate.SignActionToken(key, remediationID, time.Now().UTC().Add(remediate.ActionTokenTTL))
 	if err != nil {
-		return ""
+		return "", ""
 	}
-	return fmt.Sprintf("%s/api/v1/remediations/%s/action?token=%s", strings.TrimRight(w.opts.PublicURL, "/"), remediationID, token)
+	base := fmt.Sprintf("%s/api/v1/remediations/%s", strings.TrimRight(w.opts.PublicURL, "/"), remediationID)
+	return base + "/action?token=" + token, base + "/copy-fix?token=" + token
 }
 
-func commentDataFromScan(payload jobs.ScanPullRequest, findings []store.ScanRunFinding, remediation store.Remediation, actionURL, consoleURL string) remediate.CommentData {
+func commentDataFromScan(payload jobs.ScanPullRequest, findings []store.ScanRunFinding, remediation store.Remediation, actionURL, copyFixURL, consoleURL string) remediate.CommentData {
 	data := remediate.CommentData{
 		RepositoryName:       payload.Owner + "/" + payload.Repo,
 		PullRequestNumber:    payload.Number,
@@ -108,6 +125,7 @@ func commentDataFromScan(payload jobs.ScanPullRequest, findings []store.ScanRunF
 		RemediationID:        remediation.ID,
 		RemediationStatus:    remediation.Status,
 		ActionURL:            actionURL,
+		CopyFixURL:           copyFixURL,
 		ConsoleURL:           consoleURL,
 		FixPullRequestURL:    remediation.FixPullRequestURL,
 		FixPullRequestNumber: remediation.FixPullRequestNumber,
@@ -129,7 +147,7 @@ func commentDataFromScan(payload jobs.ScanPullRequest, findings []store.ScanRunF
 	return data
 }
 
-func commentDataFromRemediation(remediation store.Remediation, actionURL, consoleURL string) remediate.CommentData {
+func commentDataFromRemediation(remediation store.Remediation, actionURL, copyFixURL, consoleURL string) remediate.CommentData {
 	data := remediate.CommentData{
 		RepositoryName:       remediation.RepositoryName,
 		PullRequestNumber:    remediation.PullRequestNumber,
@@ -137,6 +155,7 @@ func commentDataFromRemediation(remediation store.Remediation, actionURL, consol
 		RemediationID:        remediation.ID,
 		RemediationStatus:    remediation.Status,
 		ActionURL:            actionURL,
+		CopyFixURL:           copyFixURL,
 		ConsoleURL:           consoleURL,
 		FixPullRequestURL:    remediation.FixPullRequestURL,
 		FixPullRequestNumber: remediation.FixPullRequestNumber,
@@ -165,10 +184,11 @@ func (w *worker) refreshPRComment(ctx context.Context, log *slog.Logger, remedia
 	}
 	consoleURL := strings.TrimRight(w.opts.PublicURL, "/") + "/#remediations"
 	actionURL := ""
+	copyFixURL := ""
 	if remediation.Status == "offered" {
-		actionURL = w.remediationActionURL(remediation.ID)
+		actionURL, copyFixURL = w.remediationLinks(remediation.ID)
 	}
-	body := remediate.RenderComment(commentDataFromRemediation(remediation, actionURL, consoleURL))
+	body := remediate.RenderComment(commentDataFromRemediation(remediation, actionURL, copyFixURL, consoleURL))
 	comment, err := w.opts.GitHub.UpsertIssueComment(ctx, owner, repo, remediation.PullRequestNumber, token, remediate.PRCommentMarker, body)
 	if err != nil {
 		log.Warn("update pull request comment failed", "error", err)

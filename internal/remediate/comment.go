@@ -30,6 +30,7 @@ type CommentData struct {
 	RemediationID        string
 	RemediationStatus    string
 	ActionURL            string
+	CopyFixURL           string
 	ConsoleURL           string
 	FixPullRequestURL    string
 	FixPullRequestNumber int
@@ -107,11 +108,28 @@ func RenderComment(data CommentData) string {
 		b.WriteString(fmt.Sprintf("[Open PurplePanther console](%s)\n\n", data.ConsoleURL))
 	}
 
+	if findingCount > 0 && highestSeverityRank(data.Findings) < severityRank("medium") {
+		b.WriteString("No medium, high, or critical findings were identified; no remediation actions are attached.\n\n")
+	}
+
 	switch data.RemediationStatus {
 	case "offered":
-		if data.ActionURL != "" {
-			b.WriteString(fmt.Sprintf("**[🔧 Fix now →](%s)**\n\n", data.ActionURL))
-			b.WriteString("Click **Fix now** and the PurplePanther GitHub App will create a fix pull request for the automatically remediable findings. Items that need a human decision are recorded in the remediation summary.\n")
+		if data.ActionURL != "" || data.CopyFixURL != "" {
+			var links []string
+			if data.ActionURL != "" {
+				links = append(links, fmt.Sprintf("**[🔧 Fix now →](%s)**", data.ActionURL))
+			}
+			if data.CopyFixURL != "" {
+				links = append(links, fmt.Sprintf("**[📋 Copy fix](%s)**", data.CopyFixURL))
+			}
+			b.WriteString(strings.Join(links, " · ") + "\n\n")
+			if data.ActionURL != "" {
+				b.WriteString("Click **Fix now** and the PurplePanther GitHub App will create a fix pull request. ")
+			}
+			if data.CopyFixURL != "" {
+				b.WriteString("Click **Copy fix** to open a ready-to-paste fix prompt you can feed into your coding agent.")
+			}
+			b.WriteString("\n")
 		} else {
 			b.WriteString("Automated remediation is not available because the action signing key is not configured.\n")
 		}
@@ -234,4 +252,14 @@ func severityRank(value string) int {
 	default:
 		return 0
 	}
+}
+
+func highestSeverityRank(findings []CommentFinding) int {
+	highest := 0
+	for _, finding := range findings {
+		if rank := severityRank(finding.Severity); rank > highest {
+			highest = rank
+		}
+	}
+	return highest
 }

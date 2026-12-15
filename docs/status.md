@@ -23,8 +23,10 @@ working slice and the remaining gaps; it is not a production-readiness claim.
 - Pull request scan job: fetch head tarball, extract with bounds, scan the diff
   with Betterleaks, optionally run AI SAST, persist findings, and publish
   advisory checks.
-- Consolidated pull request security comment listing every finding, with a
-  signed one-click **Fix now** link and a console Remediations record.
+- Consolidated pull request security comment listing every finding. Scans with
+  only low/informational/unknown findings stay comment-only; medium-or-higher
+  scans add a signed one-click **Fix now** link, a **Copy fix** prompt page for
+  coding agents, and a console Remediations record.
 - Remediation job that opens a fix pull request against the PR head branch for
   deterministic fixes (fixed dependency versions in npm lockfiles/exact pins,
   pinned requirements.txt, go.mod/go.sum, Cargo.lock, and detected secret line

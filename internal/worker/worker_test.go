@@ -5,7 +5,37 @@ import (
 
 	"github.com/purplepanther/purplepanther/internal/sca"
 	"github.com/purplepanther/purplepanther/internal/scanner"
+	"github.com/purplepanther/purplepanther/internal/store"
 )
+
+func TestRemediationActionsAllowed(t *testing.T) {
+	cases := []struct {
+		name     string
+		severity []string
+		want     bool
+	}{
+		{name: "no findings", severity: nil, want: false},
+		{name: "low only", severity: []string{"low"}, want: false},
+		{name: "informational only", severity: []string{"informational"}, want: false},
+		{name: "info only", severity: []string{"info"}, want: false},
+		{name: "unknown only", severity: []string{"unknown"}, want: false},
+		{name: "medium", severity: []string{"medium"}, want: true},
+		{name: "high", severity: []string{"high"}, want: true},
+		{name: "critical", severity: []string{"critical"}, want: true},
+		{name: "mixed low and medium", severity: []string{"low", "medium"}, want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			findings := make([]store.ScanRunFinding, 0, len(tc.severity))
+			for _, severity := range tc.severity {
+				findings = append(findings, store.ScanRunFinding{Severity: severity})
+			}
+			if got := remediationActionsAllowed(findings); got != tc.want {
+				t.Fatalf("remediationActionsAllowed() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
 
 func TestInventoryCoverageComplete(t *testing.T) {
 	if !inventoryCoverageComplete(sca.Inventory{}) {

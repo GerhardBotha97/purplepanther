@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -573,6 +574,28 @@ func (s *Store) RequestRemediation(ctx context.Context, id, actor string) (Remed
 	}
 	r, err := s.GetRemediation(ctx, id)
 	return r, true, err
+}
+
+// CancelOfferedRemediations cancels unrequested Fix now offers for a pull
+// request when a newer revision no longer has medium-or-higher findings.
+func (s *Store) CancelOfferedRemediations(ctx context.Context, repositoryID string, pullRequestNumber int, summary string) error {
+	if strings.TrimSpace(summary) == "" {
+		summary = "Superseded because the latest revision has no medium-or-higher findings"
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE remediations
+		SET status = 'cancelled',
+			summary = $3,
+			finished_at = now(),
+			updated_at = now()
+		WHERE repository_id = $1
+			AND pull_request_number = $2
+			AND status = 'offered'
+	`, repositoryID, pullRequestNumber, summary)
+	if err != nil {
+		return fmt.Errorf("cancel offered remediations: %w", err)
+	}
+	return nil
 }
 
 // RevertRemediationRequest returns a queued remediation to offered when the

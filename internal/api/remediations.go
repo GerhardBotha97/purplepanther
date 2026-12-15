@@ -54,6 +54,133 @@ func (s *Server) remediationDetail(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, remediation)
 }
 
+func (s *Server) remediationFixPrompt(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	remediation, err := s.store.GetRemediation(ctx, r.PathValue("id"))
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "remediation not found"})
+		return
+	}
+	principal, _ := auth.FromContext(r.Context())
+	if !principal.CanRepo(remediation.RepositoryID) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "remediation not found"})
+		return
+	}
+	prompt, err := s.buildFixPrompt(ctx, remediation)
+	if err != nil {
+		s.log.Error("build fix prompt failed", "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "fix prompt unavailable"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"remediation_id": remediation.ID,
+		"prompt":         prompt,
+	})
+}
+
+func (s *Server) buildFixPrompt(ctx context.Context, remediation store.Remediation) (string, error) {
+	var findings []store.ScanRunFinding
+	if remediation.ScanRunID != "" {
+		var err error
+		findings, err = s.store.ListScanRunFindings(ctx, remediation.ScanRunID)
+		if err != nil {
+			return "", err
+		}
+	}
+	data := remediate.FixPromptData{
+		Repository:        remediation.RepositoryName,
+		PullRequestNumber: remediation.PullRequestNumber,
+		Revision:          remediation.HeadRevision,
+	}
+	for _, finding := range findings {
+		data.Findings = append(data.Findings, remediate.FixPromptFinding{
+			Engine:      finding.Engine,
+			Title:       finding.Title,
+			Description: finding.Description,
+			Severity:    finding.Severity,
+			CWE:         finding.CWE,
+			Path:        finding.Path,
+			StartLine:   finding.StartLine,
+			EndLine:     finding.EndLine,
+			Evidence:    finding.Evidence,
+		})
+	}
+	if len(data.Findings) == 0 {
+		for _, item := range remediation.Items {
+			data.Findings = append(data.Findings, remediate.FixPromptFinding{
+				Engine:    item.Engine,
+				Title:     item.Title,
+				Severity:  item.Severity,
+				Path:      item.Path,
+				StartLine: item.StartLine,
+			})
+		}
+	}
+	return remediate.RenderFixPrompt(data), nil
+}
+
+// remediationCopyFixPage is the public signed target for the Copy fix link in
+// the pull request comment. It only renders the remediation brief; it never
+// creates a branch or pull request.
+func (s *Server) remediationCopyFixPage(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	token := r.URL.Query().Get("token")
+	if err := remediate.VerifyActionToken(s.cfg.LinkSigningKey(), id, token, time.Now().UTC()); err != nil {
+		s.renderCopyFixPage(w, http.StatusForbidden, "Copy fix link is invalid or expired", "This PurplePanther Copy fix link is invalid or has expired. Re-run the pull request scan or open the PurplePanther console for a fresh link.", "", nil)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	remediation, err := s.store.GetRemediation(ctx, id)
+	if err != nil {
+		s.renderCopyFixPage(w, http.StatusNotFound, "Remediation not found", "The remediation record could not be found.", "", nil)
+		return
+	}
+	prompt, err := s.buildFixPrompt(ctx, remediation)
+	if err != nil {
+		s.log.Error("build public fix prompt failed", "error", err)
+		s.renderCopyFixPage(w, http.StatusInternalServerError, "Unable to build fix prompt", "PurplePanther could not load the findings for this remediation.", "", &remediation)
+		return
+	}
+	s.renderCopyFixPage(w, http.StatusOK, "Copy fix", "Copy this remediation prompt and paste it into your coding agent. This does not create a branch or pull request.", prompt, &remediation)
+}
+
+func (s *Server) renderCopyFixPage(w http.ResponseWriter, status int, title, message, prompt string, remediation *store.Remediation) {
+	consoleURL := strings.TrimRight(s.cfg.PublicURL, "/") + "/#remediations"
+	var b strings.Builder
+	b.WriteString("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n")
+	b.WriteString("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
+	b.WriteString("<title>" + html.EscapeString(title) + " · PurplePanther</title>\n")
+	b.WriteString("<style>body{font-family:system-ui,sans-serif;background:#0b0d14;color:#e5e7eb;margin:0;padding:48px 20px}main{max-width:860px;margin:0 auto;background:#161a26;border:1px solid #2a3042;border-radius:14px;padding:28px}h1{margin-top:0;font-size:22px}p{line-height:1.55;color:#a7b0c0}.button{display:inline-block;border:0;border-radius:10px;background:#a78bfa;color:#090b12;padding:11px 16px;font-weight:700;text-decoration:none;cursor:pointer;margin:8px 8px 0 0}.button.secondary{background:#243047;color:#e5e7eb}.meta{font-size:13px;color:#8b95a8;margin-top:18px}textarea{width:100%;min-height:380px;box-sizing:border-box;margin-top:18px;border:1px solid #2a3042;border-radius:10px;background:#0f121b;color:#dbe4f5;padding:14px;font:13px/1.55 SFMono-Regular,ui-monospace,Menlo,Consolas,monospace;resize:vertical}</style>\n")
+	b.WriteString("</head>\n<body><main>\n")
+	b.WriteString("<h1>" + html.EscapeString(title) + "</h1>\n")
+	b.WriteString("<p>" + html.EscapeString(message) + "</p>\n")
+	if remediation != nil {
+		b.WriteString("<p class=\"meta\">")
+		b.WriteString(html.EscapeString(remediation.RepositoryName))
+		if remediation.PullRequestNumber > 0 {
+			b.WriteString(fmt.Sprintf(" · PR #%d", remediation.PullRequestNumber))
+		}
+		b.WriteString(" · status <code>" + html.EscapeString(remediation.Status) + "</code>")
+		b.WriteString("</p>\n")
+	}
+	if prompt != "" {
+		b.WriteString("<textarea id=\"fix-prompt\" readonly aria-label=\"Fix prompt\">" + html.EscapeString(prompt) + "</textarea>\n")
+		b.WriteString("<div>\n")
+		b.WriteString("<button class=\"button\" id=\"copy-button\" type=\"button\" onclick=\"copyFixPrompt()\">📋 Copy fix prompt</button>\n")
+		b.WriteString("<a class=\"button secondary\" href=\"" + html.EscapeString(consoleURL) + "\">Open PurplePanther console</a>\n")
+		b.WriteString("</div>\n<div id=\"copy-status\" class=\"meta\" aria-live=\"polite\"></div>\n")
+		b.WriteString("<script>async function copyFixPrompt(){const area=document.getElementById('fix-prompt');const button=document.getElementById('copy-button');try{await navigator.clipboard.writeText(area.value);}catch(err){area.focus();area.select();document.execCommand('copy');}button.textContent='Copied';document.getElementById('copy-status').textContent='Prompt copied to clipboard.';}</script>\n")
+	} else {
+		b.WriteString("<a class=\"button\" href=\"" + html.EscapeString(consoleURL) + "\">Open PurplePanther console</a>\n")
+	}
+	b.WriteString("</main></body></html>\n")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(b.String()))
+}
+
 func (s *Server) requestRemediation(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()

@@ -72,8 +72,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/ecosystems", s.requireRole(auth.RoleViewer, s.ecosystems))
 	mux.HandleFunc("GET /api/v1/remediations", s.requireRole(auth.RoleViewer, s.remediations))
 	mux.HandleFunc("GET /api/v1/remediations/{id}", s.requireRole(auth.RoleViewer, s.remediationDetail))
+	mux.HandleFunc("GET /api/v1/remediations/{id}/fix-prompt", s.requireRole(auth.RoleViewer, s.remediationFixPrompt))
 	mux.HandleFunc("POST /api/v1/remediations/{id}/request", s.requireRole(auth.RoleMaintainer, s.requestRemediation))
 	mux.HandleFunc("GET /api/v1/remediations/{id}/action", s.remediationAction)
+	mux.HandleFunc("GET /api/v1/remediations/{id}/copy-fix", s.remediationCopyFixPage)
 	mux.HandleFunc("GET /api/v1/integrations/github", s.requireRole(auth.RoleAdmin, s.githubIntegration))
 	mux.HandleFunc("POST /api/v1/integrations/github/sync", s.requireRole(auth.RoleAdmin, s.syncGitHubIntegration))
 	mux.HandleFunc("GET /api/v1/repositories/{id}/settings", s.requireRole(auth.RoleViewer, s.repositorySettings))
@@ -155,11 +157,13 @@ func isPublicPath(path string) bool {
 	case "/healthz", "/readyz", "/api/v1/version", "/api/v1/openapi.yaml", "/api/v1/webhooks/github", "/api/v1/auth/login":
 		return true
 	}
-	if strings.HasPrefix(path, "/api/v1/remediations/") && strings.HasSuffix(path, "/action") {
-		rest := strings.TrimPrefix(path, "/api/v1/remediations/")
-		parts := strings.Split(rest, "/")
-		if len(parts) == 2 && parts[0] != "" && parts[1] == "action" {
-			return true
+	for _, suffix := range []string{"/action", "/copy-fix"} {
+		if strings.HasPrefix(path, "/api/v1/remediations/") && strings.HasSuffix(path, suffix) {
+			rest := strings.TrimPrefix(path, "/api/v1/remediations/")
+			rest = strings.TrimSuffix(rest, suffix)
+			if rest != "" && !strings.Contains(rest, "/") {
+				return true
+			}
 		}
 	}
 	return !strings.HasPrefix(path, "/api/")

@@ -96,20 +96,27 @@ mounts `./secrets` read-only at `/run/secrets`.
 6. A `PurplePanther Security` check is published in advisory mode. A separate
    `PurplePanther AI SAST` check is published when a model is configured.
 7. PurplePanther posts or updates one managed pull request comment listing every
-   finding on the revision, with a signed one-click **Fix now** link. The offer is
-   recorded in the console's Remediations view.
-8. Clicking **Fix now** queues a `remediate.pull_request` job. The worker applies
-   deterministic fixes to a fresh checkout (fixed dependency versions in npm
-   lockfiles and exact pins, pinned `requirements.txt`, `go.mod`/`go.sum`, and
-   `Cargo.lock`; removal of detected secret lines) and, when a model is
-   configured, asks the model for a minimal line-edit patch for each AI SAST
-   finding. Model patches must target the finding's file, stay within bounded
-   line ranges, avoid secret-like content, and select a real change. The worker
-   then creates a `purplepanther/fix-*` branch and fix pull request targeting
-   the PR head branch, updates the original comment, and records every
-   automated or manual outcome in the console.
-9. The worker cleans the workspace. The check is idempotent by external ID, so
-   retries update the same check instead of creating duplicates.
+   finding on the revision. If there are only low, informational, or unknown
+   findings (or no findings), the comment has no remediation actions and no
+   remediation offer is recorded.
+8. If the revision has at least one medium, high, or critical finding, the
+   comment includes a signed one-click **Fix now** link and a **Copy fix** link,
+   and the offer is recorded in the console's Remediations view. **Copy fix**
+   opens a ready-to-paste remediation prompt an engineer can feed into their
+   coding agent; it never creates a branch or pull request.
+9. Only clicking **Fix now** (or requesting it from the console) queues a
+   `remediate.pull_request` job. The worker applies deterministic fixes to a
+   fresh checkout (fixed dependency versions in npm lockfiles and exact pins,
+   pinned `requirements.txt`, `go.mod`/`go.sum`, and `Cargo.lock`; removal of
+   detected secret lines) and, when a model is configured, asks the model for a
+   minimal line-edit patch for each AI SAST finding. Model patches must target
+   the finding's file, stay within bounded line ranges, avoid secret-like
+   content, and select a real change. The worker then creates a
+   `purplepanther/fix-*` branch and fix pull request targeting the PR head
+   branch, updates the original comment, and records every automated or manual
+   outcome in the console.
+10. The worker cleans the workspace. The check is idempotent by external ID, so
+    retries update the same check instead of creating duplicates.
 
 ## Limitations in the current milestone
 
