@@ -6,6 +6,76 @@ import (
 	"fmt"
 )
 
+// AdvisoryRecord is one normalized advisory written by a sync generation.
+type AdvisoryRecord struct {
+	ID         string
+	Summary    string
+	Details    string
+	Aliases    []byte
+	Severity   []byte
+	Affected   []byte
+	ModifiedAt string
+	RawDigest  string
+}
+
+// ApplyAdvisoryGeneration atomically upserts the current generation and marks
+// advisories missing from the generation as withdrawn (withdrawal replay).
+func (s *Store) ApplyAdvisoryGeneration(ctx context.Context, source string, records []AdvisoryRecord) (int, int, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0, 0, fmt.Errorf("begin advisory generation: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	ids := make([]string, 0, len(records))
+	upserted := 0
+	for _, record := range records {
+		if record.ID == "" {
+			continue
+		}
+		if len(record.Aliases) == 0 {
+			record.Aliases = []byte(`[]`)
+		}
+		if len(record.Severity) == 0 {
+			record.Severity = []byte(`[]`)
+		}
+		if len(record.Affected) == 0 {
+			record.Affected = []byte(`[]`)
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO advisories (id, source, summary, details, aliases, severity, affected, modified_at, withdrawn_at, raw_digest)
+			VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, NULLIF($8, '')::timestamptz, NULL, $9)
+			ON CONFLICT (id) DO UPDATE
+			SET source = EXCLUDED.source,
+				summary = EXCLUDED.summary,
+				details = EXCLUDED.details,
+				aliases = EXCLUDED.aliases,
+				severity = EXCLUDED.severity,
+				affected = EXCLUDED.affected,
+				modified_at = EXCLUDED.modified_at,
+				withdrawn_at = NULL,
+				raw_digest = EXCLUDED.raw_digest
+		`, record.ID, source, record.Summary, record.Details, string(record.Aliases), string(record.Severity), string(record.Affected), record.ModifiedAt, record.RawDigest); err != nil {
+			return 0, 0, fmt.Errorf("upsert advisory %s: %w", record.ID, err)
+		}
+		ids = append(ids, record.ID)
+		upserted++
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE advisories
+		SET withdrawn_at = now()
+		WHERE source = $1
+		  AND withdrawn_at IS NULL
+		  AND NOT (id = ANY($2::text[]))
+	`, source, ids)
+	if err != nil {
+		return 0, 0, fmt.Errorf("withdraw missing advisories: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, 0, fmt.Errorf("commit advisory generation: %w", err)
+	}
+	return upserted, int(tag.RowsAffected()), nil
+}
+
 // StartAdvisorySync records a running advisory synchronization generation.
 func (s *Store) StartAdvisorySync(ctx context.Context, source, generation string) (string, error) {
 	var id string
