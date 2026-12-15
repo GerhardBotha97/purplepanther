@@ -8,10 +8,17 @@ repository-scoped and short-lived.
 
 Repository permissions:
 
-- **Contents:** read
+- **Contents:** read and write — create remediation branches and commits.
+- **Issues:** read and write — publish the consolidated pull request findings
+  comment.
 - **Metadata:** read
-- **Pull requests:** read
+- **Pull requests:** read and write — read PR branch metadata and open fix pull
+  requests.
 - **Checks:** write
+
+An existing installation created before remediation support must be granted the
+new Contents, Issues, and Pull requests write permissions in the GitHub App
+settings, then the installation may need to accept the permission request.
 
 Subscribe to events:
 
@@ -88,7 +95,17 @@ mounts `./secrets` read-only at `/run/secrets`.
 5. Findings are normalized and persisted with revision-scoped occurrences.
 6. A `PurplePanther Security` check is published in advisory mode. A separate
    `PurplePanther AI SAST` check is published when a model is configured.
-7. The worker cleans the workspace. The check is idempotent by external ID, so
+7. PurplePanther posts or updates one managed pull request comment listing every
+   finding on the revision, with a signed one-click **Fix now** link. The offer is
+   recorded in the console's Remediations view.
+8. Clicking **Fix now** queues a `remediate.pull_request` job. The worker applies
+   deterministic fixes to a fresh checkout (fixed dependency versions in npm
+   lockfiles and exact pins, pinned `requirements.txt`, `go.mod`/`go.sum`, and
+   `Cargo.lock`; removal of detected secret lines), creates a
+   `purplepanther/fix-*` branch and fix pull request targeting the PR head
+   branch, updates the original comment, and records every automated or manual
+   outcome in the console.
+9. The worker cleans the workspace. The check is idempotent by external ID, so
    retries update the same check instead of creating duplicates.
 
 ## Limitations in the current milestone
@@ -96,7 +113,12 @@ mounts `./secrets` read-only at `/run/secrets`.
 - Baseline comparison and resolved-finding attribution are not implemented yet.
 - Fork PRs use the base repository's pull request diff and head SHA. A fork
   commit that is not reachable through the base repository's pull-request refs
-  will fail the fetch and surface as a failed scan run.
+  will fail the fetch and surface as a failed scan run. Automated fix PRs are
+  supported for same-repository pull request branches only.
+- Automated remediation covers fixed-version dependency updates for the
+  implemented lockfile adapters and removal of detected secret lines. License
+  policy and AI SAST findings remain manual follow-up items, and the generated
+  fix commit is not yet build/test verified.
 - The worker runs Betterleaks as a local process in the worker image; the
   ephemeral scanner container runtime is the next isolation step.
 - AI SAST is advisory and has no live-model evaluation committed yet.

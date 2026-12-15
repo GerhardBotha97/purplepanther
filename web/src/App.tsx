@@ -32,6 +32,7 @@ import {
   Trash2,
   UserRound,
   Users,
+  Wrench,
   X,
 } from "lucide-react";
 
@@ -180,6 +181,47 @@ type LicenseFinding = {
   license?: string;
   status: string;
   provenance: string;
+};
+
+type RemediationItem = {
+  id: string;
+  finding_id?: string;
+  engine: string;
+  title: string;
+  severity: string;
+  path?: string;
+  start_line?: number;
+  status: string;
+  detail?: string;
+};
+
+type Remediation = {
+  id: string;
+  repository_id: string;
+  repository_name: string;
+  scan_run_id?: string;
+  pull_request_number?: number;
+  head_revision?: string;
+  head_ref?: string;
+  base_ref?: string;
+  trigger: string;
+  status: string;
+  requested_by?: string;
+  findings_count: number;
+  fixed_count: number;
+  manual_count: number;
+  comment_url?: string;
+  fix_pull_request_number?: number;
+  fix_pull_request_url?: string;
+  branch_name?: string;
+  summary?: string;
+  error?: string;
+  created_at: string;
+  requested_at?: string;
+  started_at?: string;
+  finished_at?: string;
+  updated_at: string;
+  items: RemediationItem[];
 };
 
 type APIToken = {
@@ -522,6 +564,7 @@ type Page =
   | "guidance"
   | "sca"
   | "secrets"
+  | "remediations"
   | "dependencies"
   | "ecosystems"
   | "sboms"
@@ -554,6 +597,7 @@ const navGroups: NavGroup[] = [
       { id: "guidance", label: "Review guidance", icon: BookOpenText },
       { id: "sca", label: "SCA", icon: PackageSearch },
       { id: "secrets", label: "Secrets", icon: Lock },
+      { id: "remediations", label: "Remediations", icon: Wrench },
     ],
   },
   {
@@ -592,6 +636,7 @@ const pageMeta: Record<Page, { title: string; subtitle: string }> = {
   guidance: { title: "Review guidance", subtitle: "Prompts, review focus, and false-positive exclusions for organization and repository scopes." },
   sca: { title: "Software composition analysis", subtitle: "Known vulnerable dependencies and fixed-version evidence." },
   secrets: { title: "Secrets", subtitle: "Detection-only findings with redacted evidence." },
+  remediations: { title: "Remediations", subtitle: "Fix now requests, generated fix pull requests, and manual follow-up." },
   dependencies: { title: "Dependencies", subtitle: "Revision-scoped package inventory across ecosystems." },
   ecosystems: { title: "Ecosystems", subtitle: "Adapter registry, support levels, and remediation capabilities." },
   sboms: { title: "SBOM artifacts", subtitle: "CycloneDX and SPDX documents ready for download." },
@@ -605,8 +650,8 @@ const pageMeta: Record<Page, { title: string; subtitle: string }> = {
 
 const hashPages = new Set<Page>([
   "overview", "account", "repositories", "findings", "sast", "guidance",
-  "sca", "secrets", "dependencies", "ecosystems", "sboms", "licenses", "scans",
-  "audit", "users", "tokens", "settings",
+  "sca", "secrets", "remediations", "dependencies", "ecosystems", "sboms",
+  "licenses", "scans", "audit", "users", "tokens", "settings",
 ]);
 
 function pageFromHash(): Page {
@@ -667,6 +712,7 @@ function App() {
   const [dependencies, setDependencies] = useState<Dependency[]>([]);
   const [sboms, setSBOMs] = useState<SBOM[]>([]);
   const [licenses, setLicenses] = useState<LicenseFinding[]>([]);
+  const [remediations, setRemediations] = useState<Remediation[]>([]);
   const [tokens, setTokens] = useState<APIToken[]>([]);
   const [users, setUsers] = useState<UserSummary[]>([]);
   const [sessions, setSessions] = useState<UserSession[]>([]);
@@ -700,7 +746,7 @@ function App() {
   const loadData = useCallback(async (me: Principal) => {
     const canMaintainNow = roleRank(me.role) >= 2;
     const canAdminNow = roleRank(me.role) >= 3;
-    const [overviewData, repositoryData, findingData, scanData, dependencyData, sbomData, licenseData, settingsData, sessionData] =
+    const [overviewData, repositoryData, findingData, scanData, dependencyData, sbomData, licenseData, remediationData, settingsData, sessionData] =
       await Promise.all([
         api<Overview>("/api/v1/overview"),
         api<{ repositories: Repository[] }>("/api/v1/repositories"),
@@ -709,6 +755,7 @@ function App() {
         api<{ dependencies: Dependency[] }>("/api/v1/dependencies"),
         api<{ sboms: SBOM[] }>("/api/v1/sboms"),
         api<{ licenses: LicenseFinding[] }>("/api/v1/licenses"),
+        api<{ remediations: Remediation[] }>("/api/v1/remediations?limit=100"),
         api<AppSettings>("/api/v1/settings"),
         api<{ sessions: UserSession[] }>("/api/v1/auth/sessions"),
       ]);
@@ -719,6 +766,7 @@ function App() {
     setDependencies(dependencyData.dependencies ?? []);
     setSBOMs(sbomData.sboms ?? []);
     setLicenses(licenseData.licenses ?? []);
+    setRemediations(remediationData.remediations ?? []);
     setSettings(settingsData);
     setSessions(sessionData.sessions ?? []);
 
@@ -1081,6 +1129,14 @@ function App() {
             onChanged={() => void refresh()}
             notify={notify}
             refreshToken={findingsVersion}
+          />
+        ) : null}
+        {page === "remediations" ? (
+          <RemediationsPage
+            remediations={remediations}
+            canMaintain={canMaintain}
+            onChanged={() => void refresh()}
+            notify={notify}
           />
         ) : null}
         {page === "dependencies" ? <DependenciesPage dependencies={dependencies} /> : null}
@@ -2109,6 +2165,122 @@ function LicensesPage({ licenses }: { licenses: LicenseFinding[] }) {
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function RemediationsPage({
+  remediations,
+  canMaintain,
+  onChanged,
+  notify,
+}: {
+  remediations: Remediation[];
+  canMaintain: boolean;
+  onChanged: () => void;
+  notify: (message: string) => void;
+}) {
+  const [requesting, setRequesting] = useState<string | null>(null);
+
+  const requestFix = async (id: string) => {
+    if (!canMaintain) return;
+    setRequesting(id);
+    try {
+      const result = await api<{ status: string }>(`/api/v1/remediations/${id}/request`, { method: "POST" });
+      notify(result.status === "already_requested" ? "Remediation was already requested" : "Fix now queued");
+      onChanged();
+    } catch (cause) {
+      notify(cause instanceof Error ? cause.message : "Unable to request remediation");
+    } finally {
+      setRequesting(null);
+    }
+  };
+
+  return (
+    <section className="panel">
+      <PanelHeading
+        title="Remediations"
+        subtitle="Fix now offers posted to pull requests, generated fix pull requests, and manual follow-up recorded by PurplePanther."
+        action={<span className="count-pill">{remediations.length} records</span>}
+      />
+      {remediations.length === 0 ? (
+        <EmptyPanel
+          icon={Wrench}
+          title="No remediation records yet"
+          body="Pull request scans publish a findings comment with Fix now. Requesting a fix records the remediation and its fix pull request here."
+        />
+      ) : (
+        <div className="remediation-list">
+          {remediations.map((remediation, index) => (
+            <article className="remediation-card" key={remediation.id}>
+              <div className="remediation-head">
+                <div>
+                  <div className="badge-row">
+                    <StatusBadge value={remediation.status} />
+                    <span className="chip chip-soft">{remediation.repository_name}</span>
+                    {remediation.pull_request_number ? <span className="chip">PR #{remediation.pull_request_number}</span> : null}
+                    {remediation.head_revision ? <span className="chip chip-muted mono">{remediation.head_revision.slice(0, 10)}</span> : null}
+                  </div>
+                  <h3>{remediation.summary || `Remediation for PR #${remediation.pull_request_number ?? "?"}`}</h3>
+                  <p className="subtle">
+                    {remediation.findings_count} finding(s) · {remediation.fixed_count} automated fix(es) · {remediation.manual_count} manual · updated {formatDate(remediation.updated_at)}
+                  </p>
+                </div>
+                <div className="topbar-actions">
+                  {remediation.comment_url ? (
+                    <a className="button secondary compact-button" href={remediation.comment_url} target="_blank" rel="noreferrer">PR comment</a>
+                  ) : null}
+                  {remediation.fix_pull_request_url ? (
+                    <a className="button secondary compact-button" href={remediation.fix_pull_request_url} target="_blank" rel="noreferrer">
+                      {remediation.fix_pull_request_number ? `Fix PR #${remediation.fix_pull_request_number}` : "Fix pull request"}
+                    </a>
+                  ) : null}
+                  {canMaintain && (remediation.status === "offered" || remediation.status === "failed") ? (
+                    <button
+                      className="button compact-button"
+                      disabled={requesting === remediation.id}
+                      onClick={() => void requestFix(remediation.id)}
+                    >
+                      <Wrench size={14} />
+                      {requesting === remediation.id ? "Queueing..." : "Fix now"}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+              {remediation.error ? <div className="alert"><AlertTriangle size={15} /> {remediation.error}</div> : null}
+              {remediation.branch_name ? (
+                <p className="subtle mono">branch: {remediation.branch_name}</p>
+              ) : null}
+              {remediation.items?.length ? (
+                <details className="remediation-items" open={index === 0}>
+                  <summary>View {remediation.items.length} finding(s) and automated outcomes</summary>
+                  <div className="table-wrap">
+                    <table className="table compact">
+                      <thead>
+                        <tr><th>Engine</th><th>Severity</th><th>Finding</th><th>Outcome</th><th>Detail</th></tr>
+                      </thead>
+                      <tbody>
+                        {remediation.items.map((item) => (
+                          <tr key={item.id}>
+                            <td><EngineBadge engine={item.engine} /></td>
+                            <td><SeverityBadge value={item.severity} /></td>
+                            <td>
+                              <div className="finding-title">{item.title}</div>
+                              <div className="subtle mono">{item.path ? `${item.path}${item.start_line ? `:${item.start_line}` : ""}` : "—"}</div>
+                            </td>
+                            <td><StatusBadge value={item.status} /></td>
+                            <td className="subtle">{item.detail || "—"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </details>
+              ) : null}
+            </article>
+          ))}
         </div>
       )}
     </section>

@@ -1,0 +1,230 @@
+package remediate
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func writeFixture(t *testing.T, root, rel, content string) {
+	t.Helper()
+	path := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestApplyDeterministicFixes(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, "apps/web/package.json", `{
+  "name": "web",
+  "dependencies": {
+    "lodash": "4.17.20",
+    "minimist": "1.2.5",
+    "range-pkg": "^4.17.20"
+  }
+}
+`)
+	writeFixture(t, root, "apps/web/package-lock.json", `{
+  "name": "web",
+  "lockfileVersion": 3,
+  "packages": {
+    "": {"name": "web", "version": "1.0.0"},
+    "node_modules/lodash": {"version": "4.17.20", "integrity": "sha512-old", "resolved": "https://example.invalid/lodash.tgz"},
+    "node_modules/minimist": {"version": "1.2.5"}
+  }
+}
+`)
+	writeFixture(t, root, "services/api/requirements.txt", "requests==2.25.0\n# keep\npytest==8.0.0\n")
+	writeFixture(t, root, "services/pay/go.mod", "module pay\n\ngo 1.22\n\nrequire (\n\tgolang.org/x/text v0.3.5 // indirect\n)\n")
+	writeFixture(t, root, "services/pay/go.sum", "golang.org/x/text v0.3.5 h1:old\ngolang.org/x/text v0.3.5/go.mod h1:oldmod\ngolang.org/x/text v0.3.6 h1:keep\n")
+	writeFixture(t, root, "services/rust/Cargo.lock", "version = 3\n\n[[package]]\nname = \"time\"\nversion = \"0.1.44\"\nchecksum = \"old\"\n\n[[package]]\nname = \"consumer\"\nversion = \"1.0.0\"\ndependencies = [\n \"time 0.1.44\",\n]\n")
+	writeFixture(t, root, "secrets/leak.txt", "# synthetic\nTOKEN = \"glpat-synthetic\"\nkeep = true\n")
+
+	findings := []Finding{
+		{ID: "sca-lodash", Engine: "sca", Path: "apps/web/package-lock.json", Evidence: map[string]any{
+			"fixed_version": "4.17.21", "ecosystem": "npm", "name": "lodash", "version": "4.17.20",
+		}},
+		{ID: "sca-minimist", Engine: "sca", Path: "apps/web/package-lock.json", Evidence: map[string]any{
+			"fixed_version": "1.2.6", "package": "pkg:npm/minimist@1.2.5",
+		}},
+		{ID: "sca-requests", Engine: "sca", Path: "services/api/requirements.txt", Evidence: map[string]any{
+			"fixed_version": "2.25.1", "ecosystem": "PyPI", "name": "requests", "version": "2.25.0",
+		}},
+		{ID: "sca-text", Engine: "sca", Path: "services/pay/go.mod", Evidence: map[string]any{
+			"fixed_version": "v0.3.6", "ecosystem": "Go", "name": "golang.org/x/text", "version": "v0.3.5",
+		}},
+		{ID: "sca-time", Engine: "sca", Path: "services/rust/Cargo.lock", Evidence: map[string]any{
+			"fixed_version": "0.1.45", "ecosystem": "crates.io", "name": "time", "version": "0.1.44",
+		}},
+		{ID: "secret-1", Engine: "betterleaks", Path: "secrets/leak.txt", StartLine: 2, EndLine: 2},
+		{ID: "license-1", Engine: "license", Title: "License policy: denied", Evidence: map[string]any{"license": "AGPL-3.0-only", "status": "denied"}},
+		{ID: "ai-1", Engine: "ai_sast", Title: "SQL injection", Evidence: map[string]any{"remediation": "Use a parameterized query."}},
+		{ID: "unknown-1", Engine: "other"},
+	}
+
+	result, err := Apply(root, findings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.FixedCount != 6 {
+		t.Fatalf("expected 6 fixed, got %d: %+v", result.FixedCount, result.Items)
+	}
+	if result.ManualCount != 2 || result.SkippedCount != 1 {
+		t.Fatalf("unexpected manual/skipped counts: %+v", result)
+	}
+	statuses := map[string]string{}
+	for _, item := range result.Items {
+		statuses[item.FindingID] = item.Status
+	}
+	if statuses["license-1"] != "manual" || statuses["ai-1"] != "manual" || statuses["unknown-1"] != "skipped" {
+		t.Fatalf("unexpected item statuses: %+v", statuses)
+	}
+
+	read := func(rel string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	lock := read("apps/web/package-lock.json")
+	if !strings.Contains(lock, `"4.17.21"`) || !strings.Contains(lock, `"1.2.6"`) {
+		t.Fatalf("npm lock not updated: %s", lock)
+	}
+	if strings.Contains(lock, "sha512-old") || strings.Contains(lock, "example.invalid") {
+		t.Fatalf("stale npm integrity metadata not removed: %s", lock)
+	}
+	manifest := read("apps/web/package.json")
+	if !strings.Contains(manifest, `"lodash": "4.17.21"`) || !strings.Contains(manifest, `"minimist": "1.2.6"`) {
+		t.Fatalf("exact npm pins not updated: %s", manifest)
+	}
+	if !strings.Contains(manifest, `"range-pkg": "^4.17.20"`) {
+		t.Fatalf("range pin should remain untouched: %s", manifest)
+	}
+	if got := read("services/api/requirements.txt"); !strings.Contains(got, "requests==2.25.1") || !strings.Contains(got, "pytest==8.0.0") {
+		t.Fatalf("requirements not updated correctly: %s", got)
+	}
+	if got := read("services/pay/go.mod"); !strings.Contains(got, "golang.org/x/text v0.3.6") {
+		t.Fatalf("go.mod not updated: %s", got)
+	}
+	if got := read("services/pay/go.sum"); strings.Contains(got, "v0.3.5") || !strings.Contains(got, "v0.3.6") {
+		t.Fatalf("go.sum not cleaned: %s", got)
+	}
+	cargo := read("services/rust/Cargo.lock")
+	if !strings.Contains(cargo, `name = "time"`+"\n"+`version = "0.1.45"`) || !strings.Contains(cargo, `"time 0.1.45"`) {
+		t.Fatalf("Cargo.lock not updated: %s", cargo)
+	}
+	if strings.Contains(cargo, "checksum") {
+		t.Fatalf("stale Cargo checksum not removed: %s", cargo)
+	}
+	secret := read("secrets/leak.txt")
+	if strings.Contains(secret, "glpat-synthetic") || !strings.Contains(secret, "keep = true") {
+		t.Fatalf("secret line not removed safely: %q", secret)
+	}
+	if len(result.ChangedFiles) != 7 {
+		t.Fatalf("unexpected changed files: %v", result.ChangedFiles)
+	}
+}
+
+func TestApplySecretPathEscapeIsSkipped(t *testing.T) {
+	root := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outside, []byte("TOKEN = \"keep\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Apply(root, []Finding{{
+		ID: "secret", Engine: "betterleaks", Path: "../outside.txt", StartLine: 1, EndLine: 1,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.FixedCount != 0 || result.Items[0].Status != "skipped" {
+		t.Fatalf("path escape should be skipped: %+v", result)
+	}
+	data, _ := os.ReadFile(outside)
+	if string(data) != "TOKEN = \"keep\"\n" {
+		t.Fatalf("outside file was modified: %q", string(data))
+	}
+}
+
+func TestActionToken(t *testing.T) {
+	secret := "test-secret"
+	expires := time.Now().Add(time.Hour)
+	token, err := SignActionToken(secret, "rem-123", expires)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyActionToken(secret, "rem-123", token, time.Now()); err != nil {
+		t.Fatalf("expected valid token: %v", err)
+	}
+	if err := VerifyActionToken(secret, "other", token, time.Now()); err == nil {
+		t.Fatal("token for another remediation must fail")
+	}
+	if err := VerifyActionToken("wrong", "rem-123", token, time.Now()); err == nil {
+		t.Fatal("token with wrong secret must fail")
+	}
+	if err := VerifyActionToken(secret, "rem-123", token, expires.Add(time.Second)); err == nil {
+		t.Fatal("expired token must fail")
+	}
+	if _, err := SignActionToken("", "rem-123", expires); err == nil {
+		t.Fatal("empty signing key must fail")
+	}
+}
+
+func TestRenderCommentContainsAllFindingsAndFixNow(t *testing.T) {
+	data := CommentData{
+		RepositoryName:    "acme/repo",
+		PullRequestNumber: 4,
+		HeadRevision:      "abcdef1234567890",
+		Findings: []CommentFinding{
+			{Engine: "betterleaks", Title: "GitLab token", Severity: "high", Path: "secrets/a.txt", StartLine: 2},
+			{Engine: "sca", Title: "Prototype | pollution", Severity: "critical", Path: "package-lock.json", StartLine: 1},
+			{Engine: "license", Title: "License policy: denied", Severity: "high", Path: "apps/package-lock.json", StartLine: 1},
+			{Engine: "ai_sast", Title: "SQL injection", Severity: "medium", Path: "app.py", StartLine: 4, EndLine: 5},
+		},
+		RemediationID:     "rem-1",
+		RemediationStatus: "offered",
+		ActionURL:         "https://pp.example/api/v1/remediations/rem-1/action?token=abc",
+		ConsoleURL:        "https://pp.example/#remediations",
+		UpdatedAt:         time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC),
+	}
+	body := RenderComment(data)
+	for _, want := range []string{
+		PRCommentMarker,
+		"**4 findings**",
+		"GitLab token",
+		"Prototype \\| pollution",
+		"`app.py:4-5`",
+		"`secrets/a.txt:2`",
+		"[🔧 Fix now →](https://pp.example/api/v1/remediations/rem-1/action?token=abc)",
+		"Open PurplePanther console",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("comment missing %q:\n%s", want, body)
+		}
+	}
+	if strings.Index(body, "critical") > strings.Index(body, "medium") {
+		t.Errorf("findings should be ordered by severity:\n%s", body)
+	}
+
+	data.RemediationStatus = "partial"
+	data.ActionURL = ""
+	data.FixPullRequestURL = "https://github.com/acme/repo/pull/9"
+	data.FixPullRequestNumber = 9
+	data.FixedCount = 3
+	data.ManualCount = 1
+	updated := RenderComment(data)
+	if !strings.Contains(updated, "**Fix proposed:** [#9](https://github.com/acme/repo/pull/9)") {
+		t.Fatalf("updated comment missing fix PR link:\n%s", updated)
+	}
+	if strings.Contains(updated, "Fix now") {
+		t.Fatalf("updated comment should not keep Fix now link:\n%s", updated)
+	}
+}

@@ -75,9 +75,10 @@ const manifest = {
 	public: false,
 	default_events: ["pull_request", "push"],
 	default_permissions: {
-		contents: "read",
+		contents: "write",
 		metadata: "read",
-		pull_requests: "read",
+		pull_requests: "write",
+		issues: "write",
 		checks: "write",
 	},
 };

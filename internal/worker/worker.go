@@ -160,6 +160,8 @@ func (w *worker) run(ctx context.Context, job *store.Job) {
 		err = w.runDemo(jobCtx, log, job)
 	case "scan.repository":
 		err = w.runRepositoryScan(jobCtx, log, job)
+	case "remediate.pull_request":
+		err = w.runRemediation(jobCtx, log, job)
 	case "ai_sast":
 		err = errors.New("standalone ai_sast jobs are not implemented yet")
 	default:
@@ -424,6 +426,7 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 					evidence, _ := json.Marshal(map[string]any{
 						"evidence_digest": digest(finding.Evidence),
 						"exploitability":  finding.Exploitability,
+						"remediation":     finding.Remediation,
 						"limitations":     aiResult.Limitations,
 					})
 					_, err := w.st.UpsertFinding(ctx, payload.OrganizationID, payload.RepositoryID, scanRunID, payload.HeadSHA, store.FindingRecord{
@@ -456,6 +459,8 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 			}
 		}
 	}
+
+	w.publishPRComment(ctx, log, payload, scanRunID, token)
 
 	w.sendNotification(ctx, log, notify.Event{
 		Type:       "pull_request_scan",
@@ -573,6 +578,10 @@ func (w *worker) runSupplyChain(ctx context.Context, log *slog.Logger, organizat
 			"fixed_version": match.Advisory.FixedVersion,
 			"aliases":       match.Advisory.Aliases,
 			"package":       match.Package.PURL,
+			"ecosystem":     match.Package.Ecosystem,
+			"name":          match.Package.Name,
+			"version":       match.Package.Version,
+			"source_file":   match.Package.SourceFile,
 		})
 		if err := w.st.InsertAdvisoryMatch(ctx, snapshotID, packageID, match.Advisory.ID, "fixture-v1", evidence); err != nil {
 			return supplySummary{}, err
@@ -599,8 +608,14 @@ func (w *worker) runSupplyChain(ctx context.Context, log *slog.Logger, organizat
 			continue
 		}
 		evidence, _ := json.Marshal(map[string]any{
-			"license": finding.License,
-			"reason":  finding.Reason,
+			"license":     finding.License,
+			"reason":      finding.Reason,
+			"status":      finding.Status,
+			"package":     finding.Package.PURL,
+			"ecosystem":   finding.Package.Ecosystem,
+			"name":        finding.Package.Name,
+			"version":     finding.Package.Version,
+			"source_file": finding.Package.SourceFile,
 		})
 		provenance := "declared"
 		if finding.License == "" {
@@ -778,6 +793,7 @@ func (w *worker) runDemo(ctx context.Context, log *slog.Logger, job *store.Job) 
 				evidence, _ := json.Marshal(map[string]any{
 					"evidence_digest": digest(finding.Evidence),
 					"exploitability":  finding.Exploitability,
+					"remediation":     finding.Remediation,
 					"limitations":     aiResult.Limitations,
 				})
 				if _, err := w.st.UpsertFinding(ctx, payload.OrganizationID, payload.RepositoryID, scanRunID, payload.Revision, store.FindingRecord{
@@ -1039,6 +1055,7 @@ func (w *worker) runRepositoryScan(ctx context.Context, log *slog.Logger, job *s
 				evidence, _ := json.Marshal(map[string]any{
 					"evidence_digest": digest(finding.Evidence),
 					"exploitability":  finding.Exploitability,
+					"remediation":     finding.Remediation,
 					"limitations":     aiResult.Limitations,
 				})
 				if _, err := w.st.UpsertFinding(ctx, payload.OrganizationID, payload.RepositoryID, scanRunID, commitSHA, store.FindingRecord{

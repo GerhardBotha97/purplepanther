@@ -34,3 +34,19 @@ type ScanDemo struct {
 	Path           string `json:"path"`
 	Revision       string `json:"revision"`
 }
+
+// RemediatePullRequest requests a fix pull request for one recorded
+// remediation offer.
+type RemediatePullRequest struct {
+	OrganizationID string `json:"organization_id"`
+	RepositoryID   string `json:"repository_id"`
+	InstallationID int64  `json:"installation_id"`
+	Owner          string `json:"owner"`
+	Repo           string `json:"repo"`
+	Number         int    `json:"number"`
+	HeadSHA        string `json:"head_sha"`
+	BaseSHA        string `json:"base_sha"`
+	HeadRef        string `json:"head_ref,omitempty"`
+	BaseRef        string `json:"base_ref,omitempty"`
+	RemediationID  string `json:"remediation_id"`
+}

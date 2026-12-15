@@ -169,6 +169,16 @@ func (c Config) GitHubEnabled() bool {
 	return c.GitHubAppID != 0 && c.GitHubPrivateKey != "" && c.GitHubWebhookSecret != ""
 }
 
+// LinkSigningKey returns the HMAC key used for signed one-click remediation
+// links. It prefers the dedicated secret key and falls back to the shared
+// GitHub webhook secret so the server and worker always agree.
+func (c Config) LinkSigningKey() string {
+	if c.SecretHMACKey != "" {
+		return c.SecretHMACKey
+	}
+	return c.GitHubWebhookSecret
+}
+
 func env(key, fallback string) string {
 	if value := os.Getenv(key); value != "" {
 		return value

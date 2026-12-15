@@ -675,6 +675,47 @@ paths:
         - $ref: '#/components/parameters/Offset'
       responses:
         '200': { description: License policy observations }
+  /api/v1/remediations:
+    get:
+      tags: [remediations]
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+        - name: repository_id
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Remediation records with per-finding outcomes }
+  /api/v1/remediations/{id}:
+    get:
+      tags: [remediations]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Remediation detail }
+        '404': { description: Not found or out of scope }
+  /api/v1/remediations/{id}/request:
+    post:
+      tags: [remediations]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200': { description: Remediation was already requested }
+        '202': { description: Fix now queued }
+        '404': { description: Not found or out of scope }
+        '409': { description: Remediation was superseded }
+  /api/v1/remediations/{id}/action:
+    get:
+      tags: [remediations]
+      security: []
+      description: Signed Fix now link target from the pull request comment.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: token, in: query, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Remediation status page }
+        '403': { description: Invalid or expired action link }
   /api/v1/audit-events:
     get:
       tags: [operations]

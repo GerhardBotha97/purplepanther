@@ -23,6 +23,14 @@ working slice and the remaining gaps; it is not a production-readiness claim.
 - Pull request scan job: fetch head tarball, extract with bounds, scan the diff
   with Betterleaks, optionally run AI SAST, persist findings, and publish
   advisory checks.
+- Consolidated pull request security comment listing every finding, with a
+  signed one-click **Fix now** link and a console Remediations record.
+- Remediation job that opens a fix pull request against the PR head branch for
+  deterministic fixes (fixed dependency versions in npm lockfiles/exact pins,
+  pinned requirements.txt, go.mod/go.sum, Cargo.lock, and detected secret line
+  removal), with per-finding automated/manual outcomes in the console.
+- Console Remediations view with Fix now action, GitHub comment and fix PR
+  links, and per-finding outcome details.
 - Betterleaks v2 adapter: detection-only, redaction, HMAC-capable fingerprints,
   no provider requests.
 - AI SAST harness: OpenAI-compatible and mock providers, bounded context,
@@ -93,8 +101,10 @@ working slice and the remaining gaps; it is not a production-readiness claim.
   secret scanning and scheduled scans are not wired yet.
 - Ecosystem discovery covers the P0/P1 package managers and additional inputs,
   but inventory extraction is implemented for npm, requirements.txt, Go Modules,
-  and Cargo; remediation execution, build/test workers, and Level 3–5 adapters
-  are not implemented yet.
+  and Cargo. Deterministic fixed-version remediation exists for those adapters
+  (plus secret line removal), but build/test verification workers and full
+  Level 3–5 adapters are not implemented yet. License and AI SAST findings are
+  manual remediation items.
 - Baseline comparison and new/resolved attribution for PR scans are not
   implemented yet.
 - Check run publication is direct rather than durable through the outbox.
@@ -107,7 +117,8 @@ working slice and the remaining gaps; it is not a production-readiness claim.
   tooling are not implemented; back up `PURPLEPANTHER_ENCRYPTION_KEY` or
   `master.key` before rotating.
 - Fork PRs rely on the base repository exposing the head commit; unreachable
-  fork commits fail the scan.
+  fork commits fail the scan. Automated fix pull requests are not supported for
+  fork PR branches yet.
 - Local username/password login and API-token RBAC are implemented. OIDC,
   cookie-based session CSRF protection, login rate limiting, and per-repository
   browser-user grants are not.

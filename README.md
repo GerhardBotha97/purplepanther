@@ -20,6 +20,10 @@ generation, and license policy in one review and findings workflow.
 - **Enforcement:** deterministic security checks can become required checks.
   AI SAST blocking is opt-in only after an organization accepts the evaluation
   results.
+- **Remediation:** each pull request scan posts one consolidated findings
+  comment with a signed **Fix now** link. The GitHub App opens a fix pull
+  request for deterministic dependency and secret findings, and the console
+  records every automated or manual remediation outcome.
 
 The authoritative product plan is [plan.md](./plan.md). Architecture and trust
 boundaries are in [docs/architecture.md](./docs/architecture.md), the AI SAST

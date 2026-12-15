@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -426,6 +427,23 @@ type apiErrorBody struct {
 	Message string `json:"message"`
 }
 
+// APIError is a non-2xx GitHub API response.
+type APIError struct {
+	StatusCode int
+	Status     string
+	Message    string
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("GitHub API %s: %s", e.Status, e.Message)
+}
+
+// IsNotFound reports whether err is a GitHub 404 response.
+func IsNotFound(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound
+}
+
 func apiError(resp *http.Response) error {
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	var body apiErrorBody
@@ -437,5 +455,5 @@ func apiError(resp *http.Response) error {
 	if message == "" {
 		message = resp.Status
 	}
-	return fmt.Errorf("GitHub API %s: %s", resp.Status, message)
+	return &APIError{StatusCode: resp.StatusCode, Status: resp.Status, Message: message}
 }
