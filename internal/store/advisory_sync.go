@@ -6,6 +6,40 @@ import (
 	"fmt"
 )
 
+// OSVPackage is a distinct inventory package version to query against OSV.
+type OSVPackage struct {
+	Ecosystem string
+	Name      string
+	Version   string
+}
+
+// ListOSVPackages returns distinct package versions currently in inventory.
+func (s *Store) ListOSVPackages(ctx context.Context, limit int) ([]OSVPackage, error) {
+	if limit <= 0 || limit > 10000 {
+		limit = 5000
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT ecosystem, name, version
+		FROM packages
+		WHERE version <> ''
+		ORDER BY ecosystem, name, version
+		LIMIT $1
+	`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list osv packages: %w", err)
+	}
+	defer rows.Close()
+	var out []OSVPackage
+	for rows.Next() {
+		var pkg OSVPackage
+		if err := rows.Scan(&pkg.Ecosystem, &pkg.Name, &pkg.Version); err != nil {
+			return nil, fmt.Errorf("scan osv package: %w", err)
+		}
+		out = append(out, pkg)
+	}
+	return out, rows.Err()
+}
+
 // AdvisoryRecord is one normalized advisory written by a sync generation.
 type AdvisoryRecord struct {
 	ID         string

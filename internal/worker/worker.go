@@ -98,6 +98,16 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Logg
 	defer graphBackfill.Stop()
 	outboxPoll := time.NewTicker(2 * time.Second)
 	defer outboxPoll.Stop()
+	osvSync := time.NewTicker(6 * time.Hour)
+	defer osvSync.Stop()
+	enqueueOSVSync := func() {
+		payload := []byte(`{}`)
+		bucket := time.Now().UTC().Format("2006010215")
+		if _, err := st.EnqueueJob(ctx, "osv.sync", payload, "osv-sync:"+bucket); err != nil {
+			log.Error("enqueue osv sync failed", "error", err)
+		}
+	}
+	enqueueOSVSync()
 
 	log.Info("worker started", "worker_id", id)
 	if w.opts.GitHub != nil {
@@ -115,6 +125,8 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Logg
 			}
 		case <-outboxPoll.C:
 			w.drainOutbox(ctx, log)
+		case <-osvSync.C:
+			enqueueOSVSync()
 		case <-retention.C:
 			stats, err := st.RunRetention(ctx, cfg.RetentionDays, cfg.AuditRetentionDays)
 			if err != nil {
@@ -179,6 +191,8 @@ func (w *worker) run(ctx context.Context, job *store.Job) {
 		err = w.runRepositoryScan(jobCtx, log, job)
 	case "graph.repository":
 		err = w.runRepositoryGraph(jobCtx, log, job)
+	case "osv.sync":
+		err = w.runOSVSync(jobCtx, log)
 	case "remediate.pull_request":
 		err = w.runRemediation(jobCtx, log, job)
 	case "ai_sast":

@@ -73,6 +73,7 @@ type Config struct {
 	RunnerCommandTimeout time.Duration
 	RunnerConcurrency    int
 	RunnerRequireDigest  bool
+	OSVBaseURL           string
 }
 
 // Load reads configuration from the environment and applies local-development
@@ -125,6 +126,7 @@ func Load() (Config, error) {
 		RunnerImageGo:       env("PURPLEPANTHER_RUNNER_IMAGE_GO", "golang:1.27-alpine"),
 		RunnerImageRust:     env("PURPLEPANTHER_RUNNER_IMAGE_RUST", "rust:1-alpine"),
 		RunnerRequireDigest: envBool("PURPLEPANTHER_RUNNER_REQUIRE_DIGEST", false),
+		OSVBaseURL:          env("PURPLEPANTHER_OSV_BASE_URL", "https://api.osv.dev"),
 	}
 
 	var err error
