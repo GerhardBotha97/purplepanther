@@ -76,6 +76,18 @@ func Analyze(root string) (Inventory, error) {
 			packages, err = parseGoMod(path)
 		case "Cargo.lock":
 			packages, err = parseCargoLock(path)
+		case "Pipfile.lock":
+			packages, err = parsePipfileLock(path)
+		case "pyproject.toml":
+			packages, limitations, err = parsePyProject(path)
+		case "yarn.lock":
+			packages, err = parseYarnLock(path)
+		case "packages.lock.json":
+			packages, err = parseNuGetLock(path)
+		case "Gemfile.lock":
+			packages, err = parseGemfileLock(path)
+		case "composer.lock":
+			packages, err = parseComposerLock(path)
 		default:
 			return nil
 		}
