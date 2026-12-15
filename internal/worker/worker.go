@@ -331,6 +331,13 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 	secretCount := 0
 	maxSeverityFound := ""
 	for _, finding := range secretResult.Findings {
+		existing, baseErr := w.st.FindingFromRepositoryBaseline(ctx, payload.RepositoryID, "betterleaks", finding.Fingerprint)
+		if baseErr != nil {
+			return fmt.Errorf("check secret baseline: %w", baseErr)
+		}
+		if existing {
+			continue
+		}
 		maxSeverityFound = higherSeverity(maxSeverityFound, finding.Severity)
 		evidence, _ := json.Marshal(finding.Evidence)
 		_, err := w.st.UpsertFinding(ctx, payload.OrganizationID, payload.RepositoryID, scanRunID, payload.HeadSHA, store.FindingRecord{
@@ -476,6 +483,13 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 			} else {
 				aiMaxSeverity := ""
 				for _, finding := range aiResult.Findings {
+					fingerprint := aiFingerprint(finding)
+					existing, baseErr := w.st.FindingFromRepositoryBaseline(ctx, payload.RepositoryID, "ai_sast", fingerprint)
+					if baseErr != nil {
+						log.Warn("check AI finding baseline failed", "error", baseErr)
+					} else if existing {
+						continue
+					}
 					aiMaxSeverity = higherSeverity(aiMaxSeverity, finding.Severity)
 					evidence, _ := json.Marshal(map[string]any{
 						"evidence_digest": digest(finding.Evidence),
@@ -485,7 +499,7 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 					})
 					_, err := w.st.UpsertFinding(ctx, payload.OrganizationID, payload.RepositoryID, scanRunID, payload.HeadSHA, store.FindingRecord{
 						Engine:      "ai_sast",
-						Fingerprint: aiFingerprint(finding),
+						Fingerprint: fingerprint,
 						Title:       finding.Title,
 						Description: finding.Description,
 						Severity:    finding.Severity,

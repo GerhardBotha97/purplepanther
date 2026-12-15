@@ -255,6 +255,30 @@ func (s *Store) UpdateScanRun(ctx context.Context, id, status, outcome string, c
 	return nil
 }
 
+// FindingFromRepositoryBaseline reports whether a finding fingerprint was
+// already observed by a completed repository/demo baseline scan. Pull request
+// scans use this to hide pre-existing findings and block only new findings.
+func (s *Store) FindingFromRepositoryBaseline(ctx context.Context, repositoryID, engine, fingerprint string) (bool, error) {
+	var exists bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM findings f
+			JOIN finding_occurrences o ON o.finding_id = f.id
+			JOIN scan_runs sr ON sr.id = o.scan_run_id
+			WHERE f.repository_id = $1
+			  AND f.engine = $2
+			  AND f.fingerprint = $3
+			  AND sr.kind IN ('repository', 'in_depth', 'demo')
+			  AND sr.status = 'succeeded'
+		)
+	`, repositoryID, engine, fingerprint).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("check repository baseline finding: %w", err)
+	}
+	return exists, nil
+}
+
 // HasNewerPullRequestRevision reports whether a newer scan job exists for the
 // same pull request and repository at a different head revision. Workers use
 // this to fence stale runs from publishing checks/comments.
