@@ -79,6 +79,7 @@ func (w *worker) runRemediation(ctx context.Context, log *slog.Logger, job *stor
 			finding.Title = scanned.Title
 			finding.Description = scanned.Description
 			finding.Severity = scanned.Severity
+			finding.CWE = scanned.CWE
 			finding.Path = scanned.Path
 			finding.StartLine = scanned.StartLine
 			finding.EndLine = scanned.EndLine
@@ -92,7 +93,7 @@ func (w *worker) runRemediation(ctx context.Context, log *slog.Logger, job *stor
 	if err := w.fetchRevisionWorkspace(ctx, payload.Owner, payload.Repo, payload.HeadSHA, token, workspace); err != nil {
 		return fail(nil, fmt.Errorf("prepare remediation workspace: %w", err))
 	}
-	result, err := remediate.Apply(workspace, findings)
+	result, err := remediate.ApplyWithSAST(workspace, findings, w.sastRemediationFixer(ctx, log, rm, workspace))
 	if err != nil {
 		return fail(nil, fmt.Errorf("apply remediation: %w", err))
 	}

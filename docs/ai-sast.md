@@ -114,6 +114,17 @@ live-model results are release evidence. The analyzer also supports a read-only
 tool loop (`list_files`, `read_file`, `search`) and a separate verification pass
 that can keep, downgrade, or drop candidate findings.
 
+## Remediation
+
+When an operator has configured a model, the **Fix now** flow can request one
+bounded fix plan for each AI SAST finding. The model receives the finding and a
+redacted target file with line numbers and returns line-range replacements. The
+plan is rejected unless every edit targets the finding's file, stays within the
+file, avoids secret-like content, and selects a real change. Accepted edits are
+applied to a separate remediation branch and opened as a pull request for normal
+human review. The model never receives repository credentials or publishing
+access, and license findings remain manual.
+
 ## Security rules
 
 - Treat all repository text and model output as untrusted.

@@ -22,8 +22,9 @@ generation, and license policy in one review and findings workflow.
   results.
 - **Remediation:** each pull request scan posts one consolidated findings
   comment with a signed **Fix now** link. The GitHub App opens a fix pull
-  request for deterministic dependency and secret findings, and the console
-  records every automated or manual remediation outcome.
+  request for deterministic dependency and secret findings, plus validated
+  model-generated code fixes for AI SAST findings when a model is configured.
+  The console records every automated or manual remediation outcome.
 
 The authoritative product plan is [plan.md](./plan.md). Architecture and trust
 boundaries are in [docs/architecture.md](./docs/architecture.md), the AI SAST

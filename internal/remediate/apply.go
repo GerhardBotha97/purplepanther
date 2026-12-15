@@ -21,6 +21,7 @@ type Finding struct {
 	Title       string
 	Description string
 	Severity    string
+	CWE         string
 	Path        string
 	StartLine   int
 	EndLine     int
@@ -34,7 +35,11 @@ type ItemResult struct {
 	Detail    string
 }
 
-// Result is the outcome of applying deterministic fixes to a workspace.
+// SASTFixer optionally produces an AI-generated code fix for one finding.
+// It runs after deterministic fixes have been flushed to disk.
+type SASTFixer func(finding Finding) (fixed bool, detail string, changedFiles []string, err error)
+
+// Result is the outcome of applying fixes to a workspace.
 type Result struct {
 	Items        []ItemResult
 	ChangedFiles []string
@@ -47,13 +52,20 @@ type Result struct {
 // deterministic remediation adapter. Findings that require a human remain
 // represented in the result with status "manual".
 func Apply(root string, findings []Finding) (Result, error) {
+	return ApplyWithSAST(root, findings, nil)
+}
+
+// ApplyWithSAST runs deterministic fixes and delegates AI SAST findings to the
+// supplied model-backed fixer. A failed SAST fix is recorded as manual rather
+// than failing the entire remediation.
+func ApplyWithSAST(root string, findings []Finding, fixer SASTFixer) (Result, error) {
 	ws := &workspace{
 		root:    root,
 		files:   map[string]*fileState{},
 		changed: map[string]bool{},
 	}
-	var result Result
-	for _, finding := range findings {
+	result := Result{Items: make([]ItemResult, len(findings))}
+	for i, finding := range findings {
 		item := ItemResult{FindingID: finding.ID, Status: "manual"}
 		switch finding.Engine {
 		case "sca":
@@ -79,7 +91,7 @@ func Apply(root string, findings []Finding) (Result, error) {
 		case "license":
 			item.Detail = licenseDetail(finding)
 		case "ai_sast":
-			item.Detail = "Manual code fix required; AI SAST findings are advisory."
+			item.Detail = "Manual code fix required; no AI remediation provider is configured."
 			if suggestion := stringValue(finding.Evidence, "remediation"); suggestion != "" {
 				item.Detail = "Manual code fix required. Suggested fix: " + suggestion
 			}
@@ -87,6 +99,44 @@ func Apply(root string, findings []Finding) (Result, error) {
 			item.Status = "skipped"
 			item.Detail = fmt.Sprintf("No automated remediation adapter for engine %q.", finding.Engine)
 		}
+		result.Items[i] = item
+	}
+	if err := ws.flush(); err != nil {
+		return Result{}, err
+	}
+
+	changed := map[string]bool{}
+	for rel := range ws.changed {
+		changed[rel] = true
+	}
+	if fixer != nil {
+		for i, finding := range findings {
+			if finding.Engine != "ai_sast" {
+				continue
+			}
+			fixed, detail, files, err := fixer(finding)
+			if err != nil {
+				result.Items[i] = ItemResult{
+					FindingID: finding.ID,
+					Status:    "manual",
+					Detail:    "AI-generated fix was not applied: " + err.Error(),
+				}
+				continue
+			}
+			if fixed {
+				result.Items[i] = ItemResult{FindingID: finding.ID, Status: "fixed", Detail: detail}
+				for _, rel := range files {
+					if rel != "" {
+						changed[rel] = true
+					}
+				}
+			} else {
+				result.Items[i] = ItemResult{FindingID: finding.ID, Status: "manual", Detail: detail}
+			}
+		}
+	}
+
+	for _, item := range result.Items {
 		switch item.Status {
 		case "fixed":
 			result.FixedCount++
@@ -95,12 +145,8 @@ func Apply(root string, findings []Finding) (Result, error) {
 		default:
 			result.ManualCount++
 		}
-		result.Items = append(result.Items, item)
 	}
-	if err := ws.flush(); err != nil {
-		return Result{}, err
-	}
-	for rel := range ws.changed {
+	for rel := range changed {
 		result.ChangedFiles = append(result.ChangedFiles, rel)
 	}
 	sort.Strings(result.ChangedFiles)

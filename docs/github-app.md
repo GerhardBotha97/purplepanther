@@ -101,10 +101,13 @@ mounts `./secrets` read-only at `/run/secrets`.
 8. Clicking **Fix now** queues a `remediate.pull_request` job. The worker applies
    deterministic fixes to a fresh checkout (fixed dependency versions in npm
    lockfiles and exact pins, pinned `requirements.txt`, `go.mod`/`go.sum`, and
-   `Cargo.lock`; removal of detected secret lines), creates a
-   `purplepanther/fix-*` branch and fix pull request targeting the PR head
-   branch, updates the original comment, and records every automated or manual
-   outcome in the console.
+   `Cargo.lock`; removal of detected secret lines) and, when a model is
+   configured, asks the model for a minimal line-edit patch for each AI SAST
+   finding. Model patches must target the finding's file, stay within bounded
+   line ranges, avoid secret-like content, and select a real change. The worker
+   then creates a `purplepanther/fix-*` branch and fix pull request targeting
+   the PR head branch, updates the original comment, and records every
+   automated or manual outcome in the console.
 9. The worker cleans the workspace. The check is idempotent by external ID, so
    retries update the same check instead of creating duplicates.
 
@@ -116,9 +119,11 @@ mounts `./secrets` read-only at `/run/secrets`.
   will fail the fetch and surface as a failed scan run. Automated fix PRs are
   supported for same-repository pull request branches only.
 - Automated remediation covers fixed-version dependency updates for the
-  implemented lockfile adapters and removal of detected secret lines. License
-  policy and AI SAST findings remain manual follow-up items, and the generated
-  fix commit is not yet build/test verified.
+  implemented lockfile adapters, removal of detected secret lines, and
+  model-generated line edits for AI SAST findings when a model is configured.
+  License policy findings remain manual follow-up items. The generated fix
+  commit is not yet build/test verified; AI-generated patches are bounded and
+  validated for shape and target, but still require normal pull request review.
 - The worker runs Betterleaks as a local process in the worker image; the
   ephemeral scanner container runtime is the next isolation step.
 - AI SAST is advisory and has no live-model evaluation committed yet.

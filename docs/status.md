@@ -28,7 +28,9 @@ working slice and the remaining gaps; it is not a production-readiness claim.
 - Remediation job that opens a fix pull request against the PR head branch for
   deterministic fixes (fixed dependency versions in npm lockfiles/exact pins,
   pinned requirements.txt, go.mod/go.sum, Cargo.lock, and detected secret line
-  removal), with per-finding automated/manual outcomes in the console.
+  removal), plus strict line-edit validation and application of model-generated
+  fixes for AI SAST findings when a model is configured. Per-finding
+  automated/manual outcomes are recorded in the console.
 - Console Remediations view with Fix now action, GitHub comment and fix PR
   links, and per-finding outcome details.
 - Betterleaks v2 adapter: detection-only, redaction, HMAC-capable fingerprints,
@@ -102,9 +104,11 @@ working slice and the remaining gaps; it is not a production-readiness claim.
 - Ecosystem discovery covers the P0/P1 package managers and additional inputs,
   but inventory extraction is implemented for npm, requirements.txt, Go Modules,
   and Cargo. Deterministic fixed-version remediation exists for those adapters
-  (plus secret line removal), but build/test verification workers and full
-  Level 3–5 adapters are not implemented yet. License and AI SAST findings are
-  manual remediation items.
+  (plus secret line removal), and AI SAST findings can receive model-generated
+  line edits when a model is configured. Build/test verification workers and
+  full Level 3–5 adapters are not implemented yet. License findings remain
+  manual remediation items, and AI-generated fixes are reviewed in a normal
+  pull request rather than silently committed to the source branch.
 - Baseline comparison and new/resolved attribution for PR scans are not
   implemented yet.
 - Check run publication is direct rather than durable through the outbox.

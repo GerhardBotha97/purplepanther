@@ -133,6 +133,60 @@ func TestApplyDeterministicFixes(t *testing.T) {
 	}
 }
 
+func TestApplyWithSASTFixer(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, "app.py", "def lookup(conn, user_id):\n    return conn.execute(f\"SELECT * FROM users WHERE id = '{user_id}'\").fetchall()\n")
+	changedFile := "app.py"
+	fixer := func(finding Finding) (bool, string, []string, error) {
+		if finding.Engine != "ai_sast" {
+			t.Errorf("fixer received unexpected finding: %+v", finding)
+		}
+		state, err := os.ReadFile(filepath.Join(root, changedFile))
+		if err != nil {
+			return false, "", nil, err
+		}
+		updated := strings.Replace(string(state), `f"SELECT * FROM users WHERE id = '{user_id}'"`, `"SELECT * FROM users WHERE id = ?", (user_id,)`, 1)
+		updated = strings.Replace(updated, "return conn.execute(\"SELECT * FROM users WHERE id = ?\", (user_id,)).fetchall()", "return conn.execute(\"SELECT * FROM users WHERE id = ?\", (user_id,)).fetchall()", 1)
+		if err := os.WriteFile(filepath.Join(root, changedFile), []byte(updated), 0o644); err != nil {
+			return false, "", nil, err
+		}
+		return true, "AI-generated parameterized query applied.", []string{changedFile}, nil
+	}
+	result, err := ApplyWithSAST(root, []Finding{{
+		ID: "ai-1", Engine: "ai_sast", Path: "app.py", StartLine: 2, EndLine: 2,
+		Title: "SQL injection", CWE: "CWE-89", Evidence: map[string]any{"remediation": "Use parameters."},
+	}}, fixer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.FixedCount != 1 || result.ManualCount != 0 || result.Items[0].Status != "fixed" {
+		t.Fatalf("unexpected SAST result: %+v", result)
+	}
+	if len(result.ChangedFiles) != 1 || result.ChangedFiles[0] != "app.py" {
+		t.Fatalf("unexpected changed files: %v", result.ChangedFiles)
+	}
+}
+
+func TestApplyWithSASTFixerFailureRemainsManual(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, "app.py", "print('vulnerable')\n")
+	fixer := func(Finding) (bool, string, []string, error) {
+		return false, "model rejected the patch", nil, nil
+	}
+	result, err := ApplyWithSAST(root, []Finding{{
+		ID: "ai-1", Engine: "ai_sast", Path: "app.py", StartLine: 1, EndLine: 1,
+	}}, fixer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.FixedCount != 0 || result.ManualCount != 1 || result.Items[0].Status != "manual" {
+		t.Fatalf("unexpected fallback result: %+v", result)
+	}
+	if !strings.Contains(result.Items[0].Detail, "model rejected") {
+		t.Fatalf("missing fixer detail: %+v", result.Items[0])
+	}
+}
+
 func TestApplySecretPathEscapeIsSkipped(t *testing.T) {
 	root := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "outside.txt")
