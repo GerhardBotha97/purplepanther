@@ -126,6 +126,80 @@ components:
         organization: { $ref: '#/components/schemas/ReviewGuidance' }
         repository: { $ref: '#/components/schemas/ReviewGuidance' }
         effective: { $ref: '#/components/schemas/ReviewGuidance' }
+    GraphNode:
+      type: object
+      properties:
+        id: { type: string }
+        label: { type: string }
+        qualified_name: { type: string }
+        kind: { type: string, enum: [subsystem, module, symbol, manifest, doc] }
+        symbol_kind: { type: string }
+        subsystem: { type: string }
+        language: { type: string }
+        path: { type: string }
+        start_line: { type: integer }
+        end_line: { type: integer }
+        lines: { type: integer }
+        degree: { type: integer }
+        exported: { type: boolean }
+        position:
+          type: array
+          items: { type: number }
+          minItems: 3
+          maxItems: 3
+    GraphEdge:
+      type: object
+      properties:
+        source: { type: string }
+        target: { type: string }
+        relation: { type: string, enum: [contains, imports, calls] }
+        provenance: { type: string, enum: [EXTRACTED, INFERRED, AMBIGUOUS] }
+        confidence: { type: number }
+        reason: { type: string }
+        path: { type: string }
+        line: { type: integer }
+    RepositoryGraphSnapshot:
+      type: object
+      properties:
+        schema_version: { type: integer }
+        extractor_version: { type: integer }
+        revision: { type: string }
+        stats:
+          type: object
+          additionalProperties: true
+        limitations:
+          type: array
+          items: { type: string }
+        subsystems:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string }
+              label: { type: string }
+              node_count: { type: integer }
+              position: { type: array, items: { type: number }, minItems: 3, maxItems: 3 }
+        nodes:
+          type: array
+          items: { $ref: '#/components/schemas/GraphNode' }
+        edges:
+          type: array
+          items: { $ref: '#/components/schemas/GraphEdge' }
+        insights:
+          type: object
+          additionalProperties: true
+    RepositoryGraphRecord:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        repository_id: { type: string, format: uuid }
+        scan_run_id: { type: string, format: uuid }
+        revision: { type: string }
+        graph: { $ref: '#/components/schemas/RepositoryGraphSnapshot' }
+        findings:
+          type: array
+          items: { $ref: '#/components/schemas/Finding' }
+        created_at: { type: string, format: date-time }
 paths:
   /healthz:
     get:
@@ -511,7 +585,11 @@ paths:
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
-        '200': { description: Repository functionality graph snapshot }
+        '200':
+          description: Repository functionality graph snapshot with active findings overlay
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RepositoryGraphRecord' }
         '404': { description: Repository or graph not found }
     post:
       tags: [repositories]

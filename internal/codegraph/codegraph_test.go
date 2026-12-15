@@ -246,6 +246,33 @@ func TestBuildRespectsBudgets(t *testing.T) {
 	}
 }
 
+func TestJSImportAliases(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, map[string]string{
+		"src/api/client.ts":        "export const api = 1;\n",
+		"src/components/App.tsx":   "import { api } from \"@/api/client\";\nimport { helper } from \"components/helper\";\nexport function App() { return api + helper(); }\n",
+		"src/components/helper.ts": "export function helper() { return 2; }\n",
+	})
+	snapshot, err := Build(root, "rev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"module:src/api/client.ts":        "",
+		"module:src/components/helper.ts": "",
+	}
+	for _, edge := range snapshot.Edges {
+		if edge.Relation == EdgeImports && edge.Source == "module:src/components/App.tsx" {
+			if _, ok := want[edge.Target]; ok {
+				delete(want, edge.Target)
+			}
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing aliased TS import edges to: %v", want)
+	}
+}
+
 func TestPythonRelativeImports(t *testing.T) {
 	root := t.TempDir()
 	writeFixture(t, root, map[string]string{

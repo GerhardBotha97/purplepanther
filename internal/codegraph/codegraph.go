@@ -491,9 +491,6 @@ func Build(root, revision string) (Snapshot, error) {
 					Line:       imp.Line,
 				})
 			case "TypeScript", "JavaScript":
-				if !strings.HasPrefix(imp.Spec, ".") {
-					continue
-				}
 				target := resolveJSImport(m.rel, imp.Spec, moduleNodeID)
 				if target == "" || target == m.rel {
 					continue
@@ -817,8 +814,7 @@ func resolveGoImport(spec string, goDirs map[string][]string) (string, bool) {
 	return best, true
 }
 
-func resolveJSImport(fromRel, spec string, moduleNodeID map[string]string) string {
-	base := path.Clean(path.Join(path.Dir(fromRel), spec))
+func jsImportCandidates(base string) []string {
 	candidates := []string{base, base + ".ts", base + ".tsx", base + ".js", base + ".jsx", base + ".mjs", base + ".cjs"}
 	if strings.HasSuffix(base, ".js") {
 		without := strings.TrimSuffix(base, ".js")
@@ -826,6 +822,26 @@ func resolveJSImport(fromRel, spec string, moduleNodeID map[string]string) strin
 	}
 	for _, ext := range []string{".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"} {
 		candidates = append(candidates, path.Join(base, "index"+ext))
+	}
+	return candidates
+}
+
+func resolveJSImport(fromRel, spec string, moduleNodeID map[string]string) string {
+	var candidates []string
+	if strings.HasPrefix(spec, "@") || strings.HasPrefix(spec, "~") {
+		rest := strings.TrimPrefix(strings.TrimPrefix(spec, "@"), "~")
+		rest = strings.TrimPrefix(rest, "/")
+		for _, root := range []string{"src/", "app/", "web/src/", ""} {
+			candidates = append(candidates, jsImportCandidates(path.Clean(root+rest))...)
+		}
+	} else if strings.HasPrefix(spec, ".") {
+		base := path.Clean(path.Join(path.Dir(fromRel), spec))
+		candidates = jsImportCandidates(base)
+	} else {
+		// Common baseUrl-style imports ("components/Foo", "api/client").
+		for _, root := range []string{"src/", "app/", "web/src/", ""} {
+			candidates = append(candidates, jsImportCandidates(path.Clean(root+spec))...)
+		}
 	}
 	for _, candidate := range candidates {
 		if _, ok := moduleNodeID[candidate]; ok {
