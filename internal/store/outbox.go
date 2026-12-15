@@ -167,6 +167,26 @@ func (s *Store) FailOutbox(ctx context.Context, id string, attempt int, message 
 	return nil
 }
 
+// RetryOutboxMessage requeues a dead/failed message for reconciliation.
+func (s *Store) RetryOutboxMessage(ctx context.Context, id string) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE outbox
+		SET status = 'pending',
+			attempts = 0,
+			available_at = now(),
+			last_error = NULL,
+			processed_at = NULL
+		WHERE id = $1 AND status IN ('dead', 'failed')
+	`, id)
+	if err != nil {
+		return fmt.Errorf("retry outbox message: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("outbox message %s is not dead or failed", id)
+	}
+	return nil
+}
+
 // GetOutbox returns one message for reconciliation and tests.
 func (s *Store) GetOutbox(ctx context.Context, id string) (OutboxMessage, error) {
 	var msg OutboxMessage
