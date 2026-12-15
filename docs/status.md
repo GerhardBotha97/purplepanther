@@ -174,9 +174,10 @@ working slice and the remaining gaps; it is not a production-readiness claim.
 - Fork PRs rely on the base repository exposing the head commit; unreachable
   fork commits fail the scan. Automated fix pull requests are not supported for
   fork PR branches yet.
-- Local username/password login and API-token RBAC are implemented. OIDC,
-  cookie-based session CSRF protection, login rate limiting, and per-repository
-  browser-user grants are not.
+- Local username/password login and API-token RBAC are implemented with
+  `HttpOnly; Secure; SameSite=Lax` browser session cookies, double-submit CSRF
+  protection for mutating cookie-authenticated requests, and login rate
+  limiting. OIDC/SSO and per-repository browser-user grants remain deferred.
 - SCA uses a small fixture advisory snapshot, not a full OSV generation. Package
   ecosystems are limited to the implemented parsers; Syft is not wired yet.
 - License metadata is mostly declared or fixture-provided; license detection and

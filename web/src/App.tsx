@@ -764,13 +764,25 @@ class ApiError extends Error {
   }
 }
 
+function csrfCookie(): string {
+  const match = document.cookie.match(/(?:^|;\s*)pp_csrf=([^;]+)/);
+  return match ? decodeURIComponent(match[1]) : "";
+}
+
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const token = sessionStorage.getItem(TOKEN_KEY);
   const headers = new Headers(init?.headers);
   headers.set("Accept", "application/json");
   if (init?.body) headers.set("Content-Type", "application/json");
-  if (token) headers.set("Authorization", `Bearer ${token}`);
-  const response = await fetch(path, { ...init, headers });
+  const method = (init?.method ?? "GET").toUpperCase();
+  if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
+    const csrf = csrfCookie();
+    if (csrf) headers.set("X-CSRF-Token", csrf);
+  }
+  // Legacy sessionStorage bearer is no longer written by login; keep reading it
+  // only so pre-existing API-token automation keeps working.
+  const legacyToken = sessionStorage.getItem(TOKEN_KEY);
+  if (legacyToken) headers.set("Authorization", `Bearer ${legacyToken}`);
+  const response = await fetch(path, { credentials: "same-origin", ...init, headers });
   if (response.status === 401) {
     throw new ApiError(401, "Authentication required");
   }
@@ -1022,8 +1034,7 @@ function App() {
   if (authRequired) {
     return (
       <AuthScreen
-        onAuthenticated={(token) => {
-          sessionStorage.setItem(TOKEN_KEY, token);
+        onAuthenticated={() => {
           setAuthRequired(false);
           void bootstrap();
         }}
@@ -1386,7 +1397,7 @@ function BootScreen() {
   );
 }
 
-function AuthScreen({ onAuthenticated }: { onAuthenticated: (token: string) => void }) {
+function AuthScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -1397,11 +1408,11 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: (token: string) => v
     setLoading(true);
     setError("");
     try {
-      const result = await api<{ token: string }>("/api/v1/auth/login", {
+      await api("/api/v1/auth/login", {
         method: "POST",
         body: JSON.stringify({ username, password }),
       });
-      onAuthenticated(result.token);
+      onAuthenticated();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Unable to sign in");
     } finally {
@@ -2943,10 +2954,7 @@ function JobsTable({ jobs }: { jobs: Job[] }) {
 
 function AuditPage({ events }: { events: AuditEvent[] }) {
   const exportCSV = async () => {
-    const token = sessionStorage.getItem(TOKEN_KEY);
-    const response = await fetch("/api/v1/audit-events/export", {
-      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-    });
+    const response = await fetch("/api/v1/audit-events/export", { credentials: "same-origin" });
     if (!response.ok) return;
     const blob = await response.blob();
     const url = URL.createObjectURL(blob);

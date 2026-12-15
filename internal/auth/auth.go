@@ -166,8 +166,48 @@ func NewManager(store Store, devAuth bool, devRole Role) *Manager {
 	}
 }
 
-// Authenticate resolves a bearer token, or returns the development principal
-// when enabled. An invalid bearer token never falls back to dev auth.
+// SessionCookieName is the HttpOnly browser session cookie.
+const SessionCookieName = "pp_session"
+
+// CSRFCookieName is the readable double-submit CSRF cookie paired with the
+// session cookie. Mutating cookie-authenticated requests must echo its value in
+// the X-CSRF-Token header.
+const CSRFCookieName = "pp_csrf"
+
+// CSRFHeaderName is the request header checked against CSRFCookieName.
+const CSRFHeaderName = "X-CSRF-Token"
+
+func (m *Manager) authenticateSessionToken(ctx context.Context, token, authType string) (Principal, error) {
+	if !strings.HasPrefix(token, "ps_") || m.Store == nil {
+		return Principal{}, ErrUnauthenticated
+	}
+	session, err := m.Store.LookupUserSession(ctx, HashToken(token))
+	if err != nil {
+		return Principal{}, ErrUnauthenticated
+	}
+	now := time.Now()
+	if session.RevokedAt != nil || session.ExpiresAt.Before(now) {
+		return Principal{}, ErrUnauthenticated
+	}
+	go func() {
+		touchCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = m.Store.TouchUserSession(touchCtx, session.ID)
+	}()
+	return Principal{
+		ID:        session.UserID,
+		Username:  session.Username,
+		Name:      session.Name,
+		Email:     session.Email,
+		Role:      session.Role,
+		AuthType:  authType,
+		SessionID: session.ID,
+	}, nil
+}
+
+// Authenticate resolves a bearer token, an HttpOnly browser session cookie, or
+// returns the development principal when enabled. An invalid bearer token never
+// falls back to dev auth.
 func (m *Manager) Authenticate(ctx context.Context, r *http.Request) (Principal, error) {
 	header := strings.TrimSpace(r.Header.Get("Authorization"))
 	if header != "" {
@@ -180,28 +220,7 @@ func (m *Manager) Authenticate(ctx context.Context, r *http.Request) (Principal,
 			return Principal{}, ErrUnauthenticated
 		}
 		if strings.HasPrefix(token, "ps_") {
-			session, err := m.Store.LookupUserSession(ctx, HashToken(token))
-			if err != nil {
-				return Principal{}, ErrUnauthenticated
-			}
-			now := time.Now()
-			if session.RevokedAt != nil || session.ExpiresAt.Before(now) {
-				return Principal{}, ErrUnauthenticated
-			}
-			go func() {
-				touchCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				defer cancel()
-				_ = m.Store.TouchUserSession(touchCtx, session.ID)
-			}()
-			return Principal{
-				ID:        session.UserID,
-				Username:  session.Username,
-				Name:      session.Name,
-				Email:     session.Email,
-				Role:      session.Role,
-				AuthType:  "user_session",
-				SessionID: session.ID,
-			}, nil
+			return m.authenticateSessionToken(ctx, token, "user_session")
 		}
 		if !strings.HasPrefix(token, "pp_") {
 			return Principal{}, ErrUnauthenticated
@@ -226,6 +245,9 @@ func (m *Manager) Authenticate(ctx context.Context, r *http.Request) (Principal,
 			Repositories: record.Repositories,
 			AuthType:     "api_token",
 		}, nil
+	}
+	if cookie, err := r.Cookie(SessionCookieName); err == nil && strings.TrimSpace(cookie.Value) != "" {
+		return m.authenticateSessionToken(ctx, strings.TrimSpace(cookie.Value), "cookie_session")
 	}
 	if m.DevAuth {
 		return Principal{

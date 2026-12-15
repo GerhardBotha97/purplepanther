@@ -2,6 +2,9 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -141,6 +144,15 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
 			return
 		}
+		if principal.AuthType == "cookie_session" && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+			csrfCookie, cookieErr := r.Cookie(auth.CSRFCookieName)
+			headerToken := r.Header.Get(auth.CSRFHeaderName)
+			if cookieErr != nil || csrfCookie.Value == "" || headerToken == "" ||
+				subtle.ConstantTimeCompare([]byte(csrfCookie.Value), []byte(headerToken)) != 1 {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "csrf token required"})
+				return
+			}
+		}
 		next.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), principal)))
 	})
 }
@@ -218,12 +230,34 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.loginLimiter.reset(limitKey)
-	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": principal})
+	csrfBytes := make([]byte, 32)
+	if _, randErr := rand.Read(csrfBytes); randErr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "unable to start session"})
+		return
+	}
+	csrfToken := base64.RawURLEncoding.EncodeToString(csrfBytes)
+	secureCookie := strings.HasPrefix(strings.ToLower(s.cfg.PublicURL), "https://") ||
+		r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	maxAge := int((12 * time.Hour).Seconds())
+	http.SetCookie(w, &http.Cookie{
+		Name: auth.SessionCookieName, Value: token, Path: "/", MaxAge: maxAge,
+		HttpOnly: true, Secure: secureCookie, SameSite: http.SameSiteLaxMode,
+	})
+	http.SetCookie(w, &http.Cookie{
+		Name: auth.CSRFCookieName, Value: csrfToken, Path: "/", MaxAge: maxAge,
+		HttpOnly: false, Secure: secureCookie, SameSite: http.SameSiteLaxMode,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"token": token, "csrf_token": csrfToken, "user": principal})
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	header := strings.TrimSpace(r.Header.Get("Authorization"))
 	token := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
+	if token == "" {
+		if cookie, err := r.Cookie(auth.SessionCookieName); err == nil {
+			token = strings.TrimSpace(cookie.Value)
+		}
+	}
 	if token != "" && strings.HasPrefix(token, "ps_") {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
@@ -232,6 +266,8 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	http.SetCookie(w, &http.Cookie{Name: auth.SessionCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+	http.SetCookie(w, &http.Cookie{Name: auth.CSRFCookieName, Value: "", Path: "/", MaxAge: -1, SameSite: http.SameSiteLaxMode})
 	w.WriteHeader(http.StatusNoContent)
 }
 
