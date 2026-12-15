@@ -509,7 +509,7 @@ func Build(root, revision string) (Snapshot, error) {
 					Line:       imp.Line,
 				})
 			case "Python":
-				target := resolvePythonImport(imp.Spec, moduleNodeID)
+				target := resolvePythonImport(m.rel, imp.Spec, moduleNodeID)
 				if target == "" || target == m.rel {
 					continue
 				}
@@ -684,8 +684,9 @@ callLoop:
 	}
 
 	snapshot := Snapshot{
-		SchemaVersion: SchemaVersion,
-		Revision:      revision,
+		SchemaVersion:    SchemaVersion,
+		ExtractorVersion: ExtractorVersion,
+		Revision:         revision,
 		Stats: Stats{
 			FilesScanned:     filesScanned,
 			SourceCandidates: sourceCandidates,
@@ -834,9 +835,28 @@ func resolveJSImport(fromRel, spec string, moduleNodeID map[string]string) strin
 	return ""
 }
 
-func resolvePythonImport(spec string, moduleNodeID map[string]string) string {
-	base := strings.ReplaceAll(spec, ".", "/")
-	candidates := []string{base + ".py", path.Join(base, "__init__.py"), base}
+func resolvePythonImport(fromRel, spec string, moduleNodeID map[string]string) string {
+	var candidates []string
+	if strings.HasPrefix(spec, ".") {
+		dots := 0
+		for dots < len(spec) && spec[dots] == '.' {
+			dots++
+		}
+		rest := spec[dots:]
+		baseDir := path.Dir(fromRel)
+		for i := 1; i < dots; i++ {
+			baseDir = path.Dir(baseDir)
+		}
+		if rest == "" {
+			candidates = []string{path.Join(baseDir, "__init__.py")}
+		} else {
+			base := path.Join(baseDir, strings.ReplaceAll(rest, ".", "/"))
+			candidates = []string{base + ".py", path.Join(base, "__init__.py"), base}
+		}
+	} else {
+		base := strings.ReplaceAll(spec, ".", "/")
+		candidates = []string{base + ".py", path.Join(base, "__init__.py"), base}
+	}
 	for _, candidate := range candidates {
 		if _, ok := moduleNodeID[candidate]; ok {
 			return candidate

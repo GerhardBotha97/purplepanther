@@ -88,6 +88,7 @@ export type RepositoryGraphRecord = {
   scan_run_id?: string;
   revision?: string;
   graph: GraphSnapshot;
+  findings?: GraphFinding[];
   created_at: string;
 };
 
@@ -121,6 +122,8 @@ export type GraphRepository = {
   graph_nodes?: number;
   graph_edges?: number;
   graph_subsystems?: number;
+  graph_status?: string;
+  graph_error?: string;
   open_findings?: number;
 };
 

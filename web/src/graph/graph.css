@@ -192,7 +192,8 @@
   text-overflow: ellipsis;
 }
 .fg-map-ready-dot,
-.fg-map-pending-dot {
+.fg-map-pending-dot,
+.fg-map-failed-dot {
   width: 6px;
   height: 6px;
   flex: none;
@@ -205,6 +206,10 @@
 .fg-map-pending-dot {
   background: var(--warn);
   box-shadow: 0 0 8px rgba(251, 191, 36, 0.6);
+}
+.fg-map-failed-dot {
+  background: var(--danger);
+  box-shadow: 0 0 8px rgba(251, 113, 133, 0.65);
 }
 .fg-map-card-foot {
   display: flex;

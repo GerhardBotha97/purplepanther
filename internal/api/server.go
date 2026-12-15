@@ -749,7 +749,16 @@ func (s *Server) repositoryGraph(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no repository graph yet; run a repository scan"})
 		return
 	}
-	writeJSON(w, http.StatusOK, graph)
+	findings, err := s.store.ListRepositoryGraphFindings(ctx, repoID)
+	if err != nil {
+		s.log.Error("list repository graph findings failed", "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "findings unavailable"})
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		store.RepositoryGraph
+		Findings []store.Finding `json:"findings"`
+	}{RepositoryGraph: graph, Findings: findings})
 }
 
 func (s *Server) enqueueRepositoryGraph(w http.ResponseWriter, r *http.Request) {
@@ -1746,6 +1755,10 @@ func (s *Server) githubWebhook(w http.ResponseWriter, r *http.Request) {
 			mark("failed", err.Error())
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "enqueue failed"})
 			return
+		}
+		graphDedupe := fmt.Sprintf("repo-graph:%s:%s", repositoryID, event.After)
+		if _, graphErr := s.store.EnqueueJob(ctx, "graph.repository", payload, graphDedupe); graphErr != nil {
+			s.log.Error("enqueue repository graph on push failed", "error", graphErr)
 		}
 		mark("enqueued", "")
 		writeJSON(w, http.StatusAccepted, map[string]string{"status": "enqueued", "job_id": jobID})

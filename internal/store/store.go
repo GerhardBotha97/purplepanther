@@ -91,6 +91,8 @@ type Repository struct {
 	GraphNodes      int        `json:"graph_nodes,omitempty"`
 	GraphEdges      int        `json:"graph_edges,omitempty"`
 	GraphSubsystems int        `json:"graph_subsystems,omitempty"`
+	GraphStatus     string     `json:"graph_status"`
+	GraphError      string     `json:"graph_error,omitempty"`
 	OpenFindings    int        `json:"open_findings"`
 }
 
@@ -108,7 +110,8 @@ func (s *Store) ListRepositories(ctx context.Context, limit int, allowedReposito
 			COALESCE((g.graph->'stats'->>'subsystems')::int, 0),
 			(SELECT count(*) FROM findings f
 			 WHERE f.repository_id = r.id
-			   AND f.status NOT IN ('remediated', 'resolved', 'false_positive', 'closed', 'dismissed'))::int
+			   AND f.status NOT IN ('remediated', 'resolved', 'false_positive', 'closed', 'dismissed'))::int,
+			COALESCE(gj.status, ''), COALESCE(gj.last_error, '')
 		FROM repositories r
 		LEFT JOIN LATERAL (
 			SELECT g.id, g.revision, g.created_at, g.graph
@@ -117,6 +120,14 @@ func (s *Store) ListRepositories(ctx context.Context, limit int, allowedReposito
 			ORDER BY g.created_at DESC
 			LIMIT 1
 		) g ON true
+		LEFT JOIN LATERAL (
+			SELECT j.status, j.last_error
+			FROM jobs j
+			WHERE j.kind = 'graph.repository'
+			  AND j.payload->>'repository_id' = r.id::text
+			ORDER BY j.created_at DESC
+			LIMIT 1
+		) gj ON true
 		WHERE ($2::text[] IS NULL OR r.id::text = ANY($2))
 		ORDER BY r.full_name
 		LIMIT $1
@@ -130,17 +141,33 @@ func (s *Store) ListRepositories(ctx context.Context, limit int, allowedReposito
 	for rows.Next() {
 		var repo Repository
 		var graphUpdated time.Time
+		var jobStatus, jobError string
 		if err := rows.Scan(
 			&repo.ID, &repo.Owner, &repo.Name, &repo.FullName, &repo.DefaultBranch,
 			&repo.Private, &repo.Archived, &repo.CreatedAt,
 			&repo.GraphID, &repo.GraphRevision, &graphUpdated,
 			&repo.GraphNodes, &repo.GraphEdges, &repo.GraphSubsystems, &repo.OpenFindings,
+			&jobStatus, &jobError,
 		); err != nil {
 			return nil, fmt.Errorf("scan repository: %w", err)
 		}
 		if repo.GraphID != "" {
 			updated := graphUpdated
 			repo.GraphUpdatedAt = &updated
+			repo.GraphStatus = "ready"
+		} else {
+			switch jobStatus {
+			case "queued", "running":
+				repo.GraphStatus = "building"
+			case "dead", "failed":
+				repo.GraphStatus = "failed"
+				if len(jobError) > 240 {
+					jobError = jobError[:240] + "…"
+				}
+				repo.GraphError = jobError
+			default:
+				repo.GraphStatus = "pending"
+			}
 		}
 		out = append(out, repo)
 	}

@@ -7,16 +7,21 @@ package codegraph
 // SchemaVersion identifies the persisted snapshot shape.
 const SchemaVersion = 1
 
+// ExtractorVersion identifies extraction and layout rules. Maps built by an
+// older extractor are refreshed automatically by the background backfill.
+const ExtractorVersion = 2
+
 // Snapshot is the versioned graph document stored per scan revision.
 type Snapshot struct {
-	SchemaVersion int         `json:"schema_version"`
-	Revision      string      `json:"revision,omitempty"`
-	Stats         Stats       `json:"stats"`
-	Limitations   []string    `json:"limitations,omitempty"`
-	Subsystems    []Subsystem `json:"subsystems"`
-	Nodes         []Node      `json:"nodes"`
-	Edges         []Edge      `json:"edges"`
-	Insights      Insights    `json:"insights"`
+	SchemaVersion    int         `json:"schema_version"`
+	ExtractorVersion int         `json:"extractor_version"`
+	Revision         string      `json:"revision,omitempty"`
+	Stats            Stats       `json:"stats"`
+	Limitations      []string    `json:"limitations,omitempty"`
+	Subsystems       []Subsystem `json:"subsystems"`
+	Nodes            []Node      `json:"nodes"`
+	Edges            []Edge      `json:"edges"`
+	Insights         Insights    `json:"insights"`
 }
 
 // Stats summarizes extraction coverage and budget use.

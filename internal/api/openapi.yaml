@@ -471,7 +471,7 @@ paths:
   /api/v1/repositories:
     get:
       tags: [repositories]
-      description: Lists repositories with latest functionality-map metadata (graph_id, graph_nodes, graph_edges, graph_subsystems, graph_revision, graph_updated_at) and open_findings.
+      description: Lists repositories with latest functionality-map metadata (graph_id, graph_nodes, graph_edges, graph_subsystems, graph_revision, graph_updated_at, graph_status, graph_error) and open_findings.
       parameters:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Offset'
@@ -507,7 +507,7 @@ paths:
   /api/v1/repositories/{id}/graph:
     get:
       tags: [repositories]
-      description: Returns the latest bounded functionality graph snapshot (subsystems, nodes, explained edges, and insights) for a repository. Every connected repository receives its own snapshot.
+      description: Returns the latest bounded functionality graph snapshot (subsystems, nodes, explained edges, insights, schema_version, extractor_version) plus all active findings for the repository for the vulnerability overlay. Every connected repository receives its own snapshot.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:

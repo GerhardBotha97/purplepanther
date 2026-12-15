@@ -28,7 +28,12 @@ working slice and the remaining gaps; it is not a production-readiness claim.
   indexed sources), affected nodes are tinted and ringed by severity, and a
   risk panel provides severity counts, severity filtering, and clickable
   hotspots that link to the finding drawer. Includes a lazy-loaded WebGL
-  constellation view and an accessible list fallback.
+  constellation view and an accessible list fallback. Production hardening:
+  graph responses include a complete per-repo active-findings overlay, synthetic
+  hotspots are capped and prioritised, push webhooks refresh maps, extractor
+  versioning triggers automatic rebuilds, superseded snapshots are pruned by
+  retention, and the roster reports ready/building/pending/failed states with
+  last-error details (see `docs/functionality-graph.md`).
 - GitHub App client: App JWT, installation token, PR diff, tarball download,
   check run create/update, idempotent check lookup.
 - GitHub App installation/repository sync, default-branch push triggers,

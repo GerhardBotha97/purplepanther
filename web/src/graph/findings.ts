@@ -143,7 +143,19 @@ export function buildFindingOverlay(
     }
   }
 
-  const missingPaths = [...findingsByPath.keys()].filter((pathValue) => !existingPaths.has(pathValue)).sort();
+  const maxSyntheticHotspots = 80;
+  const missingPaths = [...findingsByPath.keys()]
+    .filter((pathValue) => !existingPaths.has(pathValue))
+    .sort((a, b) => {
+      const aList = findingsByPath.get(a) ?? [];
+      const bList = findingsByPath.get(b) ?? [];
+      const aRank = aList.reduce((rank, finding) => Math.min(rank, severityRank(finding.severity)), 99);
+      const bRank = bList.reduce((rank, finding) => Math.min(rank, severityRank(finding.severity)), 99);
+      if (aRank !== bRank) return aRank - bRank;
+      if (aList.length !== bList.length) return bList.length - aList.length;
+      return a.localeCompare(b);
+    })
+    .slice(0, maxSyntheticHotspots);
   const syntheticBySubsystem = new Map<string, string[]>();
   for (const pathValue of missingPaths) {
     const subsystem = resolveSubsystemForPath(pathValue, base.subsystems);

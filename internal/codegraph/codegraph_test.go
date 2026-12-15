@@ -246,6 +246,34 @@ func TestBuildRespectsBudgets(t *testing.T) {
 	}
 }
 
+func TestPythonRelativeImports(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, map[string]string{
+		"pkg/__init__.py": "",
+		"pkg/a.py":        "from .b import helper\n\ndef run():\n    return helper()\n",
+		"pkg/b.py":        "def helper():\n    return 1\n",
+		"pkg/sub/c.py":    "from ..b import helper\n",
+	})
+	snapshot, err := Build(root, "rev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"module:pkg/a.py":     "module:pkg/b.py",
+		"module:pkg/sub/c.py": "module:pkg/b.py",
+	}
+	for _, edge := range snapshot.Edges {
+		if edge.Relation == EdgeImports {
+			if target, ok := want[edge.Source]; ok && edge.Target == target {
+				delete(want, edge.Source)
+			}
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing relative Python import edges: %v", want)
+	}
+}
+
 func TestSubsystemForPath(t *testing.T) {
 	cases := map[string]string{
 		"internal/api/server.go":               "internal/api",

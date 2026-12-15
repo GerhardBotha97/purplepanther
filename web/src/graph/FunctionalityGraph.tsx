@@ -196,9 +196,19 @@ export default function FunctionalityGraph({
   }, [selectedRepoId, reloadKey, refreshKey]);
 
   const baseSnapshot = record?.graph ?? null;
+  const overlayFindings = useMemo(() => {
+    const fromProps = findings.filter((finding) => finding.repository_id === selectedRepoId);
+    const fromRecord = record?.findings;
+    if (!fromRecord) return fromProps;
+    if (fromProps.length === 0) return fromRecord;
+    const merged = new Map<string, GraphFinding>();
+    for (const finding of fromRecord) merged.set(finding.id, finding);
+    for (const finding of fromProps) merged.set(finding.id, finding);
+    return [...merged.values()];
+  }, [findings, record?.findings, selectedRepoId]);
   const findingIndex = useMemo(
-    () => buildFindingOverlay(baseSnapshot, selectedRepoId, findings),
-    [baseSnapshot, selectedRepoId, findings],
+    () => buildFindingOverlay(baseSnapshot, selectedRepoId, overlayFindings),
+    [baseSnapshot, selectedRepoId, overlayFindings],
   );
   const snapshot = findingIndex.snapshot;
   const nodeById = useMemo(() => new Map((snapshot?.nodes ?? []).map((node) => [node.id, node])), [snapshot]);
@@ -270,6 +280,11 @@ export default function FunctionalityGraph({
     () => findingIndex.targets.filter((target) => visibleNodeIds.has(target.nodeId)),
     [findingIndex.targets, visibleNodeIds],
   );
+  const selectedRepoMeta = useMemo(
+    () => repositories.find((repo) => repo.id === selectedRepoId),
+    [repositories, selectedRepoId],
+  );
+  const missingGraphError = error.toLowerCase().includes("no repository graph");
   const selectedNode = selectedNodeId ? nodeById.get(selectedNodeId) ?? null : null;
   const linkedFindings = selectedNodeId ? findingIndex.findingsByNode.get(selectedNodeId) ?? [] : [];
   const effectiveView: ViewMode = viewMode === "3d" && webglOk ? "3d" : "list";
@@ -452,13 +467,15 @@ export default function FunctionalityGraph({
             const summary = summaryFor(repo);
             const active = repo.id === selectedRepoId;
             const findingsCount = repo.open_findings ?? 0;
+            const status = summary ? "ready" : repo.graph_status ?? "pending";
+            const cardTitle = repo.graph_error ? `${repo.full_name} — ${repo.graph_error}` : repo.full_name;
             return (
               <button
                 key={repo.id}
                 type="button"
                 className={active ? "fg-map-card active" : "fg-map-card"}
                 aria-pressed={active}
-                title={repo.full_name}
+                title={cardTitle}
                 onClick={() => handleRepoChange(repo.id)}
               >
                 <span className="fg-map-card-name">
@@ -466,10 +483,20 @@ export default function FunctionalityGraph({
                   <span>{repo.full_name}</span>
                 </span>
                 <span className="fg-map-card-meta">
-                  {summary ? (
+                  {status === "ready" && summary ? (
                     <>
                       <span className="fg-map-ready-dot" />
                       {summary.nodes} nodes · {summary.subsystems} subsystems
+                    </>
+                  ) : status === "failed" ? (
+                    <>
+                      <span className="fg-map-failed-dot" />
+                      Map failed
+                    </>
+                  ) : status === "building" ? (
+                    <>
+                      <span className="fg-map-pending-dot" />
+                      Building map…
                     </>
                   ) : (
                     <>
@@ -508,19 +535,27 @@ export default function FunctionalityGraph({
         ) : error ? (
           <div className="fg-state-panel">
             <span className="fg-state-icon error"><AlertTriangle size={22} /></span>
-            <h2>{error.toLowerCase().includes("no repository graph") ? "Map is being prepared" : "Unable to load graph"}</h2>
+            <h2>
+              {!missingGraphError
+                ? "Unable to load graph"
+                : selectedRepoMeta?.graph_status === "failed"
+                  ? "Map build failed"
+                  : "Map is being prepared"}
+            </h2>
             <p className="subtle">
-              {error.toLowerCase().includes("no repository graph")
-                ? "This repository does not have a map snapshot yet. Maps are built automatically in the background — you can also queue one now or refresh in a moment."
-                : error}
+              {!missingGraphError
+                ? error
+                : selectedRepoMeta?.graph_status === "failed"
+                  ? `The background map build failed: ${selectedRepoMeta.graph_error || "unknown upstream error"}. You can retry it below.`
+                  : "This repository does not have a map snapshot yet. Maps are built automatically in the background — you can also queue one now or refresh in a moment."}
             </p>
             <div className="fg-state-actions">
-              {error.toLowerCase().includes("no repository graph") && canRequestGraph && onRequestGraph ? (
+              {missingGraphError && canRequestGraph && onRequestGraph ? (
                 <button type="button" className="button" onClick={() => void requestGraph()} disabled={requestingGraph}>
-                  {requestingGraph ? "Queuing…" : "Generate map"}
+                  {requestingGraph ? "Queuing…" : selectedRepoMeta?.graph_status === "failed" ? "Retry map build" : "Generate map"}
                 </button>
               ) : null}
-              {error.toLowerCase().includes("no repository graph") && onRefresh ? (
+              {missingGraphError && onRefresh ? (
                 <button
                   type="button"
                   className="button secondary"
@@ -532,7 +567,7 @@ export default function FunctionalityGraph({
                   Refresh map
                 </button>
               ) : null}
-              {!error.toLowerCase().includes("no repository graph") ? (
+              {!missingGraphError ? (
                 <button type="button" className="button" onClick={() => setReloadKey((key) => key + 1)}>
                   Retry
                 </button>

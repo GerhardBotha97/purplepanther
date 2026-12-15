@@ -122,6 +122,7 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Logg
 					"audit_events", stats.AuditEvents,
 					"webhook_deliveries", stats.WebhookDeliveries,
 					"user_sessions", stats.UserSessions,
+					"repository_graphs", stats.RepositoryGraphs,
 				)
 			}
 			if expired, err := st.ExpireRiskAcceptances(ctx); err != nil {
@@ -575,7 +576,7 @@ func (w *worker) enqueueMissingRepositoryGraphs(ctx context.Context, log *slog.L
 	if slots <= 0 {
 		return
 	}
-	targets, err := w.st.ListRepositoriesWithoutGraph(ctx, slots)
+	targets, err := w.st.ListRepositoriesWithoutGraph(ctx, slots, codegraph.ExtractorVersion)
 	if err != nil {
 		log.Error("list repositories without graph failed", "error", err)
 		return

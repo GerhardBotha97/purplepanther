@@ -74,6 +74,8 @@ type Repository = {
   graph_nodes?: number;
   graph_edges?: number;
   graph_subsystems?: number;
+  graph_status?: string;
+  graph_error?: string;
   open_findings?: number;
 };
 

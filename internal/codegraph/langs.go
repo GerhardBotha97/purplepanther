@@ -256,9 +256,7 @@ func parsePythonFile(rel string, src []byte, out *parsedFile) {
 	for i, line := range lines {
 		lineNo := i + 1
 		if m := rePyFrom.FindStringSubmatch(line); len(m) == 2 {
-			if !strings.HasPrefix(m[1], ".") {
-				out.Imports = append(out.Imports, rawImport{Spec: m[1], Line: lineNo})
-			}
+			out.Imports = append(out.Imports, rawImport{Spec: m[1], Line: lineNo})
 		} else if m := rePyImport.FindStringSubmatch(line); len(m) == 2 {
 			for _, part := range strings.Split(m[1], ",") {
 				fields := strings.Fields(strings.TrimSpace(part))
