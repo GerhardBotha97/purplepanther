@@ -92,7 +92,7 @@ func evaluate(expression string, policy Policy) (bool, string) {
 		return true, ""
 	}
 
-	id := strings.TrimSpace(strings.TrimSuffix(expression, "+"))
+	id := normalizeLicenseID(strings.TrimSpace(strings.TrimSuffix(expression, "+")))
 	for _, denied := range policy.Deny {
 		if strings.EqualFold(id, denied) || strings.EqualFold(strings.TrimSuffix(id, "+"), strings.TrimSuffix(denied, "+")) {
 			return false, "license " + id + " is denied by policy"
@@ -107,6 +107,37 @@ func evaluate(expression string, policy Policy) (bool, string) {
 		return false, "license " + id + " is not on the allow list"
 	}
 	return true, ""
+}
+
+// normalizeLicenseID maps common free-text SPDX names to canonical IDs so
+// policy deny/allow lists match metadata from lockfiles and SBOMs.
+func normalizeLicenseID(value string) string {
+	trimmed := strings.TrimSpace(value)
+	key := strings.ToLower(strings.Join(strings.Fields(trimmed), " "))
+	switch key {
+	case "mit", "mit license", "the mit license":
+		return "MIT"
+	case "apache 2", "apache 2.0", "apache-2.0", "apache license 2.0", "apache license, version 2.0":
+		return "Apache-2.0"
+	case "bsd 3-clause", "bsd-3-clause", "new bsd", "modified bsd":
+		return "BSD-3-Clause"
+	case "bsd 2-clause", "bsd-2-clause", "simplified bsd":
+		return "BSD-2-Clause"
+	case "agpl-3.0", "agpl-3.0-only", "gnu affero general public license v3.0", "gnu agpl v3.0":
+		return "AGPL-3.0-only"
+	case "gpl-3.0", "gpl-3.0-only", "gnu general public license v3.0":
+		return "GPL-3.0-only"
+	case "lgpl-3.0", "lgpl-3.0-only", "gnu lesser general public license v3.0":
+		return "LGPL-3.0-only"
+	case "mpl-2.0", "mozilla public license 2.0":
+		return "MPL-2.0"
+	case "isc", "isc license":
+		return "ISC"
+	case "unlicense", "the unlicense":
+		return "Unlicense"
+	default:
+		return trimmed
+	}
 }
 
 func splitOperator(expression, operator string) []string {
