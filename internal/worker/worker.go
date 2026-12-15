@@ -1340,11 +1340,11 @@ func (w *worker) runRepositoryScan(ctx context.Context, log *slog.Logger, job *s
 	return nil
 }
 
-func (w *worker) finishCheck(ctx context.Context, log *slog.Logger, payload jobs.ScanPullRequest, token string, checkID int64, conclusion, title, summary string, annotations []github.Annotation) error {
+func (w *worker) enqueueCheckUpdate(ctx context.Context, payload jobs.ScanPullRequest, checkID int64, conclusion, title, summary string, annotations []github.Annotation) error {
 	if len(annotations) > 50 {
 		annotations = annotations[:50]
 	}
-	err := w.opts.GitHub.UpdateCheckRun(ctx, payload.Owner, payload.Repo, checkID, token, github.CheckRunRequest{
+	request := github.CheckRunRequest{
 		Conclusion:  conclusion,
 		CompletedAt: time.Now().UTC().Format(time.RFC3339),
 		Output: &github.CheckOutput{
@@ -1352,30 +1352,34 @@ func (w *worker) finishCheck(ctx context.Context, log *slog.Logger, payload jobs
 			Summary:     summary,
 			Annotations: annotations,
 		},
+	}
+	_, err := w.st.EnqueueOutbox(ctx, payload.OrganizationID, "github.check_run", checkRunOutboxPayload{
+		InstallationID: payload.InstallationID,
+		Owner:          payload.Owner,
+		Repo:           payload.Repo,
+		CheckID:        checkID,
+		Request:        request,
 	})
 	if err != nil {
-		log.Error("update security check failed", "error", err)
-		return fmt.Errorf("update security check: %w", err)
+		return fmt.Errorf("enqueue check update: %w", err)
+	}
+	return nil
+}
+
+func (w *worker) finishCheck(ctx context.Context, log *slog.Logger, payload jobs.ScanPullRequest, token string, checkID int64, conclusion, title, summary string, annotations []github.Annotation) error {
+	_ = token
+	if err := w.enqueueCheckUpdate(ctx, payload, checkID, conclusion, title, summary, annotations); err != nil {
+		log.Error("enqueue security check update failed", "error", err)
+		return err
 	}
 	return nil
 }
 
 func (w *worker) finishAICheck(ctx context.Context, log *slog.Logger, payload jobs.ScanPullRequest, token string, checkID int64, conclusion, title, summary string, annotations []github.Annotation) error {
-	if len(annotations) > 50 {
-		annotations = annotations[:50]
-	}
-	err := w.opts.GitHub.UpdateCheckRun(ctx, payload.Owner, payload.Repo, checkID, token, github.CheckRunRequest{
-		Conclusion:  conclusion,
-		CompletedAt: time.Now().UTC().Format(time.RFC3339),
-		Output: &github.CheckOutput{
-			Title:       title,
-			Summary:     summary,
-			Annotations: annotations,
-		},
-	})
-	if err != nil {
-		log.Error("update AI check failed", "error", err)
-		return fmt.Errorf("update AI check: %w", err)
+	_ = token
+	if err := w.enqueueCheckUpdate(ctx, payload, checkID, conclusion, title, summary, annotations); err != nil {
+		log.Error("enqueue AI check update failed", "error", err)
+		return err
 	}
 	return nil
 }

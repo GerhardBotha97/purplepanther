@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/purplepanther/purplepanther/internal/github"
 	"github.com/purplepanther/purplepanther/internal/store"
 )
 
@@ -51,6 +52,8 @@ func (w *worker) drainOutbox(ctx context.Context, log *slog.Logger) {
 	for _, msg := range messages {
 		var publishErr error
 		switch msg.Topic {
+		case "github.check_run":
+			publishErr = w.publishCheckRunOutbox(ctx, msg)
 		case "github.pr_comment":
 			publishErr = w.publishPRCommentOutbox(ctx, log, msg)
 		case "github.pr_comment_refresh":
@@ -69,6 +72,29 @@ func (w *worker) drainOutbox(ctx context.Context, log *slog.Logger) {
 			log.Error("complete outbox failed", "message_id", msg.ID, "error", err)
 		}
 	}
+}
+
+type checkRunOutboxPayload struct {
+	InstallationID int64                  `json:"installation_id"`
+	Owner          string                 `json:"owner"`
+	Repo           string                 `json:"repo"`
+	CheckID        int64                  `json:"check_id"`
+	Request        github.CheckRunRequest `json:"request"`
+}
+
+func (w *worker) publishCheckRunOutbox(ctx context.Context, msg store.OutboxMessage) error {
+	var payload checkRunOutboxPayload
+	if err := json.Unmarshal(msg.Payload, &payload); err != nil {
+		return fmt.Errorf("decode check run payload: %w", err)
+	}
+	token, _, err := w.opts.GitHub.InstallationToken(ctx, payload.InstallationID)
+	if err != nil {
+		return fmt.Errorf("get installation token: %w", err)
+	}
+	if err := w.opts.GitHub.UpdateCheckRun(ctx, payload.Owner, payload.Repo, payload.CheckID, token, payload.Request); err != nil {
+		return fmt.Errorf("update check run: %w", err)
+	}
+	return nil
 }
 
 type prCommentRefreshOutboxPayload struct {
