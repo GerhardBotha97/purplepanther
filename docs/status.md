@@ -177,4 +177,5 @@ working slice and the remaining gaps; it is not a production-readiness claim.
 - License metadata is mostly declared or fixture-provided; license detection and
   SPDX expression edge cases need broader coverage.
 - Advisory synchronization and withdrawal replay are not implemented yet.
-- The application license has not been selected.
+- The application is licensed under MIT; third-party dependency and scanner
+  notices still need a release review before distribution.

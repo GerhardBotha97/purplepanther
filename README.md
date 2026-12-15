@@ -132,5 +132,5 @@ clearly marked as a mock; configure a model for a real evaluation. See
 The repository now has a working end-to-end demo: GitHub PR intake, Betterleaks,
 AI SAST, dependency inventory, advisory matching, SBOM generation, license
 policy, API-token RBAC, and a Compose deployment. OIDC sessions, PR baseline
-attribution, advisory synchronization, and production hardening remain. The
-application license is still to be chosen.
+attribution, advisory synchronization, and production hardening remain.
+PurplePanther is released under the MIT License (see [LICENSE](./LICENSE)).

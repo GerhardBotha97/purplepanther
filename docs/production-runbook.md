@@ -40,8 +40,20 @@
    database backups and runner logs; do not delete active findings.
 3. Recover: restore from the last verified backup if data integrity is in doubt,
    then redeploy signed images and verify `/healthz`, `/readyz`, and a demo scan.
-4. Notify: document affected repositories, time window, and actions in the
-   incident record and follow your disclosure process.
+4. Notify: post an incident notice to `#purplepanther-incidents` using the
+   configured Slack webhook (`PURPLEPANTHER_NOTIFY_SLACK_WEBHOOK_URL`), and
+   document affected repositories, time window, and actions in the incident
+   record. Update the incident channel and status page per the disclosure
+   process.
+5. Escalation contacts (replace placeholders before production):
+   - Security incident commander: `<security-oncall@example.invalid>`
+   - Platform/operations owner: `<ops-oncall@example.invalid>`
+   - Slack incident channel: `#purplepanther-incidents`
+   - Legal/disclosure contact: `<security-disclosure@example.invalid>`
+
+Slack notifications use the generic incoming-webhook `{"text": "..."}` payload
+already supported by `PURPLEPANTHER_NOTIFY_SLACK_WEBHOOK_URL`. Configure the
+webhook for the incident channel (and any scan-event channels) before go-live.
 
 ## Release checklist
 
