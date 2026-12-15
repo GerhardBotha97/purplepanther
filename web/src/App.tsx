@@ -63,6 +63,8 @@ type Overview = {
   low: number;
   unknown: number;
   open_jobs: number;
+  scans_7d: number;
+  findings_7d: number;
 };
 
 type Repository = {
@@ -1532,7 +1534,11 @@ function OverviewPage({
       </div>
 
       <section className="panel">
-        <PanelHeading title="Severity posture" subtitle="Current open finding distribution." />
+        <PanelHeading
+          title="Severity posture"
+          subtitle="Current open finding distribution."
+          action={<span className="count-pill">Last 7 days: {overview?.scans_7d ?? 0} scans · {overview?.findings_7d ?? 0} new findings</span>}
+        />
         <div className="severity-grid">
           {(["critical", "high", "medium", "low", "unknown"] as const).map((severity) => (
             <div className="severity-tile" key={severity}>

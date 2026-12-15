@@ -59,6 +59,8 @@ type Overview struct {
 	Low          int `json:"low"`
 	Unknown      int `json:"unknown"`
 	OpenJobs     int `json:"open_jobs"`
+	Scans7d      int `json:"scans_7d"`
+	Findings7d   int `json:"findings_7d"`
 }
 
 // Overview returns current counts for the console. A nil repository list means
@@ -83,7 +85,12 @@ func (s *Store) Overview(ctx context.Context, allowedRepositories []string) (Ove
 			(SELECT count(*) FROM scoped f WHERE f.status NOT IN ('false_positive', 'risk_accepted', 'suppressed', 'remediated') AND f.effective_severity NOT IN ('critical', 'high', 'medium', 'low')),
 			(SELECT count(*) FROM jobs j
 			 WHERE j.status = 'queued'
-			   AND ($1::text[] IS NULL OR j.repository_id IS NULL OR j.repository_id::text = ANY($1)))
+			   AND ($1::text[] IS NULL OR j.repository_id IS NULL OR j.repository_id::text = ANY($1))),
+			(SELECT count(*) FROM scan_runs sr
+			 WHERE sr.created_at >= now() - interval '7 days'
+			   AND ($1::text[] IS NULL OR sr.repository_id::text = ANY($1))),
+			(SELECT count(*) FROM scoped f
+			 WHERE f.first_seen_at >= now() - interval '7 days')
 	`, allowedRepositories).Scan(
 		&out.Repositories,
 		&out.Findings,
@@ -94,6 +101,8 @@ func (s *Store) Overview(ctx context.Context, allowedRepositories []string) (Ove
 		&out.Low,
 		&out.Unknown,
 		&out.OpenJobs,
+		&out.Scans7d,
+		&out.Findings7d,
 	)
 	if err != nil {
 		return Overview{}, fmt.Errorf("overview: %w", err)
