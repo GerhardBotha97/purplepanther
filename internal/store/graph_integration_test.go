@@ -113,6 +113,16 @@ func TestOutboxIntegration(t *testing.T) {
 	if deadMessage.Status != "dead" || deadMessage.Attempts != outboxMaxAttempts {
 		t.Fatalf("expected dead-lettered outbox message, got %+v", deadMessage)
 	}
+	if err := st.RetryOutboxMessage(ctx, deadID); err != nil {
+		t.Fatal(err)
+	}
+	requeued, err := st.GetOutbox(ctx, deadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if requeued.Status != "pending" || requeued.Attempts != 0 || requeued.LastError != "" {
+		t.Fatalf("expected requeued outbox message, got %+v", requeued)
+	}
 }
 
 // TestGraphStoreIntegration runs only when PURPLEPANTHER_TEST_DATABASE_URL is
