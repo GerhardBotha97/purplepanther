@@ -36,6 +36,27 @@ desktop operations are designed for 1280 px and above.
 - Text and status colors are chosen for contrast against the dark surfaces.
 - Status is never conveyed by color alone; badges include text.
 
+## Functionality graph
+
+- The 3D constellation canvas is decorative for assistive technology
+  (`aria-hidden`). The synchronized **List** view provides the same search,
+  filters, node selection, explained connections, and linked findings as an
+  accessible table with keyboard-focusable buttons.
+- When WebGL is unavailable, the console falls back to the list view and
+  explains why.
+- Node and edge meaning is never encoded by color alone: the subsystem legend,
+  edge provenance toggles, provenance badges, risk-severity chips, and finding
+  severity labels all include text.
+- The risk panel exposes severity totals as keyboard-focusable filter buttons
+  and hotspots as buttons; the severity filter is also available as a labeled
+  select in the toolbar.
+- The repository map roster uses native buttons with `aria-pressed` and a text
+  count (for example, "5 maps" or "3 of 5 maps ready") so each per-repository
+  map is reachable by keyboard and understandable without color.
+- `prefers-reduced-motion` disables camera fly-to animation, ring pulsing,
+  star drift, transitions, and loading animations.
+- Selected-node details close with `Escape` or the labeled close button.
+
 ## Validation checklist
 
 Before release, verify:
@@ -45,6 +66,8 @@ Before release, verify:
 - Screen-reader pass for the finding drawer and user-management tables.
 - 200% browser zoom without loss of function.
 - Reduced-motion preference respected.
+- Functionality graph: keyboard search/filter/list selection, linked finding
+  drawer, and WebGL-disabled fallback.
 - Contrast check for badges, muted text, and table headers.
 - Responsive check at 360 px, 768 px, 1280 px, and 1440 px.
 

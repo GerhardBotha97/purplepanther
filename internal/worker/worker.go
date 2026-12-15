@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/purplepanther/purplepanther/internal/aisast"
+	"github.com/purplepanther/purplepanther/internal/codegraph"
 	"github.com/purplepanther/purplepanther/internal/config"
 	"github.com/purplepanther/purplepanther/internal/discovery"
 	"github.com/purplepanther/purplepanther/internal/fetch"
@@ -91,14 +92,23 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Logg
 	defer reap.Stop()
 	retention := time.NewTicker(6 * time.Hour)
 	defer retention.Stop()
+	graphBackfill := time.NewTicker(15 * time.Second)
+	defer graphBackfill.Stop()
 
 	log.Info("worker started", "worker_id", id)
+	if w.opts.GitHub != nil {
+		w.enqueueMissingRepositoryGraphs(ctx, log)
+	}
 
 	for {
 		select {
 		case <-ctx.Done():
 			log.Info("worker stopped", "worker_id", id)
 			return nil
+		case <-graphBackfill.C:
+			if w.opts.GitHub != nil {
+				w.enqueueMissingRepositoryGraphs(ctx, log)
+			}
 		case <-retention.C:
 			stats, err := st.RunRetention(ctx, cfg.RetentionDays, cfg.AuditRetentionDays)
 			if err != nil {
@@ -160,6 +170,8 @@ func (w *worker) run(ctx context.Context, job *store.Job) {
 		err = w.runDemo(jobCtx, log, job)
 	case "scan.repository":
 		err = w.runRepositoryScan(jobCtx, log, job)
+	case "graph.repository":
+		err = w.runRepositoryGraph(jobCtx, log, job)
 	case "remediate.pull_request":
 		err = w.runRemediation(jobCtx, log, job)
 	case "ai_sast":
@@ -522,6 +534,139 @@ func (w *worker) profileRepository(ctx context.Context, log *slog.Logger, organi
 	)
 }
 
+func (w *worker) graphRepository(ctx context.Context, log *slog.Logger, organizationID, repositoryID, scanRunID, revision, root string) error {
+	snapshot, err := codegraph.Build(root, revision)
+	if err != nil {
+		log.Warn("repository graph failed", "error", err)
+		return err
+	}
+	data, err := json.Marshal(snapshot)
+	if err != nil {
+		log.Warn("encode repository graph failed", "error", err)
+		return err
+	}
+	if err := w.st.SaveRepositoryGraph(ctx, organizationID, repositoryID, scanRunID, revision, data); err != nil {
+		log.Warn("save repository graph failed", "error", err)
+		return err
+	}
+	log.Info("repository graph stored",
+		"nodes", snapshot.Stats.Nodes,
+		"edges", snapshot.Stats.Edges,
+		"subsystems", snapshot.Stats.Subsystems,
+		"files_indexed", snapshot.Stats.FilesIndexed,
+	)
+	return nil
+}
+
+const graphBackfillBatchSize = 5
+
+// enqueueMissingRepositoryGraphs keeps up to graphBackfillBatchSize map jobs in
+// flight so every connected repository receives its own graph even before it
+// has been scanned.
+func (w *worker) enqueueMissingRepositoryGraphs(ctx context.Context, log *slog.Logger) {
+	active, err := w.st.CountActiveRepositoryGraphJobs(ctx)
+	if err != nil {
+		log.Error("count active repository graph jobs failed", "error", err)
+		return
+	}
+	slots := graphBackfillBatchSize - active
+	if slots <= 0 {
+		return
+	}
+	targets, err := w.st.ListRepositoriesWithoutGraph(ctx, slots)
+	if err != nil {
+		log.Error("list repositories without graph failed", "error", err)
+		return
+	}
+	for _, target := range targets {
+		payload, err := json.Marshal(jobs.ScanRepository{
+			OrganizationID: target.OrganizationID,
+			RepositoryID:   target.ID,
+			InstallationID: target.InstallationID,
+			Owner:          target.Owner,
+			Repo:           target.Name,
+			Ref:            target.DefaultBranch,
+		})
+		if err != nil {
+			log.Error("encode repository graph payload failed", "repository", target.FullName, "error", err)
+			continue
+		}
+		dedupe := fmt.Sprintf("repo-graph:%s:%s", target.ID, target.DefaultBranch)
+		jobID, err := w.st.EnqueueJob(ctx, "graph.repository", payload, dedupe)
+		if err != nil {
+			log.Error("enqueue repository graph failed", "repository", target.FullName, "error", err)
+			continue
+		}
+		if jobID != "" {
+			log.Info("repository graph queued", "repository", target.FullName, "job_id", jobID)
+		}
+	}
+}
+
+func (w *worker) runRepositoryGraph(ctx context.Context, log *slog.Logger, job *store.Job) error {
+	if w.opts.GitHub == nil {
+		return errors.New("GitHub App is not configured")
+	}
+	var payload jobs.ScanRepository
+	if err := json.Unmarshal(job.Payload, &payload); err != nil {
+		return fmt.Errorf("decode repository graph payload: %w", err)
+	}
+	if payload.Owner == "" || payload.Repo == "" || payload.InstallationID == 0 || payload.RepositoryID == "" || payload.OrganizationID == "" {
+		return errors.New("repository graph payload is missing repository, installation, or organization")
+	}
+	token, _, err := w.opts.GitHub.InstallationToken(ctx, payload.InstallationID)
+	if err != nil {
+		return fmt.Errorf("get installation token: %w", err)
+	}
+	commitSHA := payload.CommitSHA
+	if commitSHA == "" {
+		ref := payload.Ref
+		if ref == "" {
+			ref = "HEAD"
+		}
+		commitSHA, err = w.opts.GitHub.CommitSHA(ctx, payload.Owner, payload.Repo, ref, token)
+		if err != nil {
+			return fmt.Errorf("resolve repository revision: %w", err)
+		}
+	}
+
+	workspace := filepath.Join(w.opts.WorkspaceDir, job.ID)
+	defer os.RemoveAll(workspace)
+	if err := os.MkdirAll(workspace, 0o750); err != nil {
+		return fmt.Errorf("create workspace: %w", err)
+	}
+	tarball, err := os.CreateTemp("", "purplepanther-graph-*.tar.gz")
+	if err != nil {
+		return fmt.Errorf("create tarball temp file: %w", err)
+	}
+	tarballPath := tarball.Name()
+	defer os.Remove(tarballPath)
+	if err := w.opts.GitHub.DownloadTarball(ctx, payload.Owner, payload.Repo, commitSHA, token, tarball); err != nil {
+		tarball.Close()
+		return fmt.Errorf("download repository tarball: %w", err)
+	}
+	if err := tarball.Close(); err != nil {
+		return fmt.Errorf("close tarball: %w", err)
+	}
+	archive, err := os.Open(tarballPath)
+	if err != nil {
+		return fmt.Errorf("open tarball: %w", err)
+	}
+	extractErr := fetch.ExtractTarGz(archive, workspace, fetch.DefaultLimits)
+	archive.Close()
+	if extractErr != nil {
+		return fmt.Errorf("extract repository tarball: %w", extractErr)
+	}
+	if err := w.graphRepository(ctx, log, payload.OrganizationID, payload.RepositoryID, "", commitSHA, workspace); err != nil {
+		return err
+	}
+	log.Info("repository graph complete",
+		"repository", payload.Owner+"/"+payload.Repo,
+		"revision", commitSHA,
+	)
+	return nil
+}
+
 type supplySummary struct {
 	Dependencies     int
 	Advisories       int
@@ -753,6 +898,7 @@ func (w *worker) runDemo(ctx context.Context, log *slog.Logger, job *store.Job) 
 		}
 	}()
 	w.profileRepository(ctx, log, payload.OrganizationID, payload.RepositoryID, scanRunID, payload.Revision, target)
+	w.graphRepository(ctx, log, payload.OrganizationID, payload.RepositoryID, scanRunID, payload.Revision, target)
 
 	secretResult, secretErr := w.opts.Secrets.Scan(ctx, scanner.Request{RepoPath: target, HMACKey: w.cfg.SecretHMACKey})
 	if secretErr != nil {
@@ -998,6 +1144,7 @@ func (w *worker) runRepositoryScan(ctx context.Context, log *slog.Logger, job *s
 		return fmt.Errorf("extract repository tarball: %w", extractErr)
 	}
 	w.profileRepository(ctx, log, payload.OrganizationID, payload.RepositoryID, scanRunID, commitSHA, workspace)
+	w.graphRepository(ctx, log, payload.OrganizationID, payload.RepositoryID, scanRunID, commitSHA, workspace)
 
 	secretResult, secretErr := w.opts.Secrets.Scan(ctx, scanner.Request{RepoPath: workspace, HMACKey: w.cfg.SecretHMACKey})
 	if secretErr != nil {

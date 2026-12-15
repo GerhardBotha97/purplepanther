@@ -77,26 +77,48 @@ func (s *Store) Overview(ctx context.Context, allowedRepositories []string) (Ove
 
 // Repository is a repository visible to the console.
 type Repository struct {
-	ID            string    `json:"id"`
-	Owner         string    `json:"owner"`
-	Name          string    `json:"name"`
-	FullName      string    `json:"full_name"`
-	DefaultBranch string    `json:"default_branch"`
-	Private       bool      `json:"private"`
-	Archived      bool      `json:"archived"`
-	CreatedAt     time.Time `json:"created_at"`
+	ID              string     `json:"id"`
+	Owner           string     `json:"owner"`
+	Name            string     `json:"name"`
+	FullName        string     `json:"full_name"`
+	DefaultBranch   string     `json:"default_branch"`
+	Private         bool       `json:"private"`
+	Archived        bool       `json:"archived"`
+	CreatedAt       time.Time  `json:"created_at"`
+	GraphID         string     `json:"graph_id,omitempty"`
+	GraphRevision   string     `json:"graph_revision,omitempty"`
+	GraphUpdatedAt  *time.Time `json:"graph_updated_at,omitempty"`
+	GraphNodes      int        `json:"graph_nodes,omitempty"`
+	GraphEdges      int        `json:"graph_edges,omitempty"`
+	GraphSubsystems int        `json:"graph_subsystems,omitempty"`
+	OpenFindings    int        `json:"open_findings"`
 }
 
-// ListRepositories returns repositories ordered by full name.
+// ListRepositories returns repositories ordered by full name, including latest
+// map metadata and active finding counts for the map roster.
 func (s *Store) ListRepositories(ctx context.Context, limit int, allowedRepositories []string) ([]Repository, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT id::text, owner, name, full_name, default_branch, private, archived, created_at
-		FROM repositories
-		WHERE ($2::text[] IS NULL OR id::text = ANY($2))
-		ORDER BY full_name
+		SELECT r.id::text, r.owner, r.name, r.full_name, r.default_branch, r.private, r.archived, r.created_at,
+			COALESCE(g.id::text, ''), COALESCE(g.revision, ''), COALESCE(g.created_at, to_timestamp(0)),
+			COALESCE((g.graph->'stats'->>'nodes')::int, 0),
+			COALESCE((g.graph->'stats'->>'edges')::int, 0),
+			COALESCE((g.graph->'stats'->>'subsystems')::int, 0),
+			(SELECT count(*) FROM findings f
+			 WHERE f.repository_id = r.id
+			   AND f.status NOT IN ('remediated', 'resolved', 'false_positive', 'closed', 'dismissed'))::int
+		FROM repositories r
+		LEFT JOIN LATERAL (
+			SELECT g.id, g.revision, g.created_at, g.graph
+			FROM repository_graphs g
+			WHERE g.repository_id = r.id
+			ORDER BY g.created_at DESC
+			LIMIT 1
+		) g ON true
+		WHERE ($2::text[] IS NULL OR r.id::text = ANY($2))
+		ORDER BY r.full_name
 		LIMIT $1
 	`, limit, allowedRepositories)
 	if err != nil {
@@ -107,8 +129,18 @@ func (s *Store) ListRepositories(ctx context.Context, limit int, allowedReposito
 	var out []Repository
 	for rows.Next() {
 		var repo Repository
-		if err := rows.Scan(&repo.ID, &repo.Owner, &repo.Name, &repo.FullName, &repo.DefaultBranch, &repo.Private, &repo.Archived, &repo.CreatedAt); err != nil {
+		var graphUpdated time.Time
+		if err := rows.Scan(
+			&repo.ID, &repo.Owner, &repo.Name, &repo.FullName, &repo.DefaultBranch,
+			&repo.Private, &repo.Archived, &repo.CreatedAt,
+			&repo.GraphID, &repo.GraphRevision, &graphUpdated,
+			&repo.GraphNodes, &repo.GraphEdges, &repo.GraphSubsystems, &repo.OpenFindings,
+		); err != nil {
 			return nil, fmt.Errorf("scan repository: %w", err)
+		}
+		if repo.GraphID != "" {
+			updated := graphUpdated
+			repo.GraphUpdatedAt = &updated
 		}
 		out = append(out, repo)
 	}

@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
+import type { RepositoryGraphRecord } from "./graph/types";
 import {
   Activity,
   AlertTriangle,
@@ -21,6 +22,7 @@ import {
   LayoutDashboard,
   Lock,
   LogOut,
+  Network,
   PackageSearch,
   Play,
   RefreshCw,
@@ -36,6 +38,8 @@ import {
   Wrench,
   X,
 } from "lucide-react";
+
+const FunctionalityGraph = lazy(() => import("./graph/FunctionalityGraph"));
 
 type Role = "admin" | "maintainer" | "viewer";
 
@@ -64,6 +68,13 @@ type Repository = {
   private: boolean;
   archived: boolean;
   created_at: string;
+  graph_id?: string;
+  graph_revision?: string;
+  graph_updated_at?: string;
+  graph_nodes?: number;
+  graph_edges?: number;
+  graph_subsystems?: number;
+  open_findings?: number;
 };
 
 type RepositorySettings = {
@@ -606,6 +617,7 @@ type Page =
   | "account"
   | "repositories"
   | "repository"
+  | "graph"
   | "prs"
   | "findings"
   | "sast"
@@ -634,6 +646,7 @@ const navGroups: NavGroup[] = [
     items: [
       { id: "overview", label: "Overview", icon: LayoutDashboard },
       { id: "repositories", label: "Repositories", icon: FolderGit2 },
+      { id: "graph", label: "Functionality graph", icon: Network },
       { id: "account", label: "Account", icon: UserRound },
     ],
   },
@@ -680,6 +693,7 @@ const pageMeta: Record<Page, { title: string; subtitle: string }> = {
   account: { title: "Account", subtitle: "Password, active sessions, and personal security." },
   repositories: { title: "Repositories", subtitle: "Repository-scoped configuration and access." },
   repository: { title: "Repository", subtitle: "Policy, findings, and scan history for one repository." },
+  graph: { title: "Functionality graph", subtitle: "Explore repository functionality and see where vulnerabilities concentrate in 3D." },
   prs: { title: "Pull requests", subtitle: "Open pull requests with PurplePanther review comments." },
   findings: { title: "All findings", subtitle: "One triage queue across deterministic and AI analyzers." },
   sast: { title: "AI SAST", subtitle: "Advisory, evidence-backed security analysis." },
@@ -699,7 +713,7 @@ const pageMeta: Record<Page, { title: string; subtitle: string }> = {
 };
 
 const hashPages = new Set<Page>([
-  "overview", "account", "repositories", "prs", "findings", "sast", "guidance",
+  "overview", "account", "repositories", "graph", "prs", "findings", "sast", "guidance",
   "sca", "secrets", "remediations", "dependencies", "ecosystems", "sboms",
   "licenses", "scans", "audit", "users", "tokens", "settings",
 ]);
@@ -902,6 +916,15 @@ function App() {
       setSyncingGitHub(false);
     }
   }, [canAdmin, notify, refresh]);
+
+  const loadRepositoryGraph = useCallback(
+    (repositoryId: string) => api<RepositoryGraphRecord>(`/api/v1/repositories/${repositoryId}/graph`),
+    [],
+  );
+
+  const requestRepositoryGraph = useCallback(async (repositoryId: string) => {
+    await api(`/api/v1/repositories/${repositoryId}/graph`, { method: "POST" });
+  }, []);
 
   const scanRepository = useCallback(async (repository: Repository) => {
     if (!canMaintain) return;
@@ -1123,11 +1146,45 @@ function App() {
             githubConfigured={!!settings?.github_configured}
             scanning={scanningRepository === selectedRepository.id}
             onScan={() => void scanRepository(selectedRepository)}
+            onOpenGraph={() => {
+              setSelectedRepository(selectedRepository);
+              setPage("graph");
+              if (window.location.hash !== `#graph?repo=${selectedRepository.id}`) {
+                window.location.hash = `graph?repo=${selectedRepository.id}`;
+              }
+            }}
             onBack={() => setPage("repositories")}
             onSelectFinding={setSelectedFinding}
             onChanged={() => void refresh()}
             notify={notify}
           />
+        ) : null}
+        {page === "graph" ? (
+          <Suspense
+            fallback={
+              <div className="page-stack">
+                <section className="panel" aria-busy="true">
+                  <div className="skeleton-block" />
+                </section>
+              </div>
+            }
+          >
+            <FunctionalityGraph
+              repositories={repositories}
+              initialRepositoryId={selectedRepository?.id}
+              findings={findings}
+              refreshKey={scanRuns.length}
+              canRequestGraph={canMaintain}
+              loadGraph={loadRepositoryGraph}
+              onRequestGraph={requestRepositoryGraph}
+              onRefresh={() => void refresh()}
+              onRepositoryChange={(repo) => {
+                const match = repositories.find((item) => item.id === repo.id);
+                if (match) setSelectedRepository(match);
+              }}
+              onSelectFinding={setSelectedFinding}
+            />
+          </Suspense>
         ) : null}
         {page === "prs" ? <PullRequestsPage pullRequests={pullRequests} /> : null}
         {page === "findings" ? (
@@ -1545,6 +1602,7 @@ function RepositoryDetailPage({
   githubConfigured,
   scanning,
   onScan,
+  onOpenGraph,
   onBack,
   onSelectFinding,
   onChanged,
@@ -1558,6 +1616,7 @@ function RepositoryDetailPage({
   githubConfigured: boolean;
   scanning: boolean;
   onScan: () => void;
+  onOpenGraph: () => void;
   onBack: () => void;
   onSelectFinding: (id: string) => void;
   onChanged: () => void;
@@ -1628,12 +1687,18 @@ function RepositoryDetailPage({
               <p>{repository.private ? "Private" : "Public"} · default branch {repository.default_branch} · {repository.id.slice(0, 8)}</p>
             </div>
           </div>
-          {canMaintain ? (
-            <button className="button" onClick={onScan} disabled={scanning || !githubConfigured || repository.archived}>
-              <Play size={14} />
-              {scanning ? "Queuing..." : "Scan repository"}
+          <div className="repo-detail-actions">
+            <button className="button secondary" onClick={onOpenGraph}>
+              <Network size={14} />
+              Functionality graph
             </button>
-          ) : null}
+            {canMaintain ? (
+              <button className="button" onClick={onScan} disabled={scanning || !githubConfigured || repository.archived}>
+                <Play size={14} />
+                {scanning ? "Queuing..." : "Scan repository"}
+              </button>
+            ) : null}
+          </div>
         </div>
         <div className="metrics compact-metrics">
           <MetricCard icon={ShieldAlert} label="Findings" value={detail?.findings ?? findings.length} tone="rose" />

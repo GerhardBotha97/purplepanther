@@ -68,6 +68,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/repositories", s.requireRole(auth.RoleViewer, s.repositories))
 	mux.HandleFunc("GET /api/v1/repositories/{id}", s.requireRole(auth.RoleViewer, s.repositoryDetail))
 	mux.HandleFunc("GET /api/v1/repositories/{id}/profile", s.requireRole(auth.RoleViewer, s.repositoryProfile))
+	mux.HandleFunc("GET /api/v1/repositories/{id}/graph", s.requireRole(auth.RoleViewer, s.repositoryGraph))
+	mux.HandleFunc("POST /api/v1/repositories/{id}/graph", s.requireRole(auth.RoleMaintainer, s.enqueueRepositoryGraph))
 	mux.HandleFunc("POST /api/v1/repositories/{id}/scan", s.requireRole(auth.RoleMaintainer, s.enqueueRepositoryScan))
 	mux.HandleFunc("GET /api/v1/ecosystems", s.requireRole(auth.RoleViewer, s.ecosystems))
 	mux.HandleFunc("GET /api/v1/pull-requests", s.requireRole(auth.RoleViewer, s.pullRequests))
@@ -724,6 +726,76 @@ func (s *Server) repositoryProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, profile)
+}
+
+func (s *Server) repositoryGraph(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	repoID := r.PathValue("id")
+	detail, err := s.store.GetRepository(ctx, repoID)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "repository not found"})
+		return
+	}
+	principal, _ := auth.FromContext(r.Context())
+	if !principal.CanRepo(detail.ID) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "repository not found"})
+		return
+	}
+	graph, err := s.store.LatestRepositoryGraph(ctx, repoID)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no repository graph yet; run a repository scan"})
+		return
+	}
+	writeJSON(w, http.StatusOK, graph)
+}
+
+func (s *Server) enqueueRepositoryGraph(w http.ResponseWriter, r *http.Request) {
+	if s.github == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "GitHub App is not configured"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	repoID := r.PathValue("id")
+	principal, _ := auth.FromContext(r.Context())
+	if !principal.CanRepo(repoID) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "repository not found"})
+		return
+	}
+	target, err := s.store.GetRepositoryTarget(ctx, repoID)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "repository not found"})
+		return
+	}
+	payload, err := json.Marshal(jobs.ScanRepository{
+		OrganizationID: target.OrganizationID,
+		RepositoryID:   target.ID,
+		InstallationID: target.InstallationID,
+		Owner:          target.Owner,
+		Repo:           target.Name,
+		Ref:            target.DefaultBranch,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "job payload failed"})
+		return
+	}
+	dedupe := fmt.Sprintf("repo-graph:%s:%s", target.ID, target.DefaultBranch)
+	jobID, err := s.store.EnqueueJob(ctx, "graph.repository", payload, dedupe)
+	if err != nil {
+		s.log.Error("enqueue repository graph failed", "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "enqueue failed"})
+		return
+	}
+	status := "enqueued"
+	if jobID == "" {
+		status = "already_queued"
+	}
+	_ = s.store.RecordAuditEvent(ctx, target.OrganizationID, principal.ID, "repository.graph_requested", target.ID, map[string]any{
+		"ref":    target.DefaultBranch,
+		"status": status,
+	})
+	writeJSON(w, http.StatusAccepted, map[string]any{"job_id": jobID, "status": status})
 }
 
 func (s *Server) repositoryDetail(w http.ResponseWriter, r *http.Request) {

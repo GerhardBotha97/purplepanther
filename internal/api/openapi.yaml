@@ -471,6 +471,7 @@ paths:
   /api/v1/repositories:
     get:
       tags: [repositories]
+      description: Lists repositories with latest functionality-map metadata (graph_id, graph_nodes, graph_edges, graph_subsystems, graph_revision, graph_updated_at) and open_findings.
       parameters:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Offset'
@@ -503,6 +504,25 @@ paths:
       responses:
         '200': { description: Repository discovery profile }
         '404': { description: Repository or profile not found }
+  /api/v1/repositories/{id}/graph:
+    get:
+      tags: [repositories]
+      description: Returns the latest bounded functionality graph snapshot (subsystems, nodes, explained edges, and insights) for a repository. Every connected repository receives its own snapshot.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Repository functionality graph snapshot }
+        '404': { description: Repository or graph not found }
+    post:
+      tags: [repositories]
+      description: Maintainer-only. Queues a lightweight background map build for this repository without running a full security scan.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202': { description: Map build queued or already queued }
+        '404': { description: Repository not found }
+        '503': { description: GitHub App is not configured }
   /api/v1/ecosystems:
     get:
       tags: [operations]

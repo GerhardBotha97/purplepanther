@@ -9,4 +9,9 @@ export default defineConfig({
       "/api": "http://localhost:8080",
     },
   },
+  build: {
+    // The lazy-loaded Three.js graph chunk is ~150 KB gzip; keep it isolated
+    // from the main console bundle while allowing its raw size.
+    chunkSizeWarningLimit: 650,
+  },
 });

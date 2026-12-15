@@ -13,6 +13,22 @@ working slice and the remaining gaps; it is not a production-readiness claim.
   and expired-lease reaping.
 - React console with Overview, Repositories, Findings, AI SAST, SCA, Secrets,
   Supply Chain, Operations, and Settings views.
+- Repository functionality graph: deterministic, bounded code graph extracted
+  during repository and demo scans, and built automatically in the background
+  for every synced repository even before its first scan (one persisted map
+  snapshot per repository, `graph.repository` jobs in bounded batches, plus a
+  maintainer `POST /api/v1/repositories/{id}/graph` to queue a missing map).
+  Extraction uses Go standard-library AST + lightweight TypeScript/
+  JavaScript/Python symbol and import scanning, with subsystem grouping,
+  explained `EXTRACTED`/`INFERRED` edges, hubs, import cycles, and a precomputed
+  3D layout. The console shows a map roster with one card per repository (status,
+  node/subsystem counts, open findings), a repository picker, and deep links per
+  repository map. It overlays active vulnerabilities: finding
+  files become glowing severity-tinted hotspot nodes (including files outside
+  indexed sources), affected nodes are tinted and ringed by severity, and a
+  risk panel provides severity counts, severity filtering, and clickable
+  hotspots that link to the finding drawer. Includes a lazy-loaded WebGL
+  constellation view and an accessible list fallback.
 - GitHub App client: App JWT, installation token, PR diff, tarball download,
   check run create/update, idempotent check lookup.
 - GitHub App installation/repository sync, default-branch push triggers,

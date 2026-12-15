@@ -6,6 +6,7 @@
 - a synthetic GitHub PAT canary for Betterleaks
 - npm, Python, Go, and Cargo inventory
 - two known vulnerable dependencies and one denied license
+- a small multi-package Go + TypeScript app used by the console **Functionality graph** view
 
 Run the walkthrough with:
 
