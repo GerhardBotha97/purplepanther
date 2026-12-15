@@ -1099,7 +1099,12 @@ func (w *worker) runRepositoryScan(ctx context.Context, log *slog.Logger, job *s
 		}
 	}
 
-	scanRunID, err := w.st.CreateScanRun(ctx, payload.OrganizationID, payload.RepositoryID, "repository", "", commitSHA)
+	scanKind := "repository"
+	inDepth := payload.Mode == "in_depth"
+	if inDepth {
+		scanKind = "in_depth"
+	}
+	scanRunID, err := w.st.CreateScanRun(ctx, payload.OrganizationID, payload.RepositoryID, scanKind, "", commitSHA)
 	if err != nil {
 		return err
 	}
@@ -1202,18 +1207,35 @@ func (w *worker) runRepositoryScan(ctx context.Context, log *slog.Logger, job *s
 		if guidanceErr != nil {
 			log.Warn("load repository review guidance failed", "error", guidanceErr)
 		}
-		aiRunID, runErr := w.st.CreateAIRun(ctx, scanRunID, aiRuntime.Provider, aiRuntime.Model, "sast-discovery+verification", "v2", "")
-		if runErr != nil {
-			log.Error("create repository AI run failed", "error", runErr)
-		}
-		aiResult, aiErr := aiRuntime.Analyzer.Analyze(ctx, aisast.Request{
+		skill := "sast-discovery+verification"
+		promptVersion := "v2"
+		analyzer := aiRuntime.Analyzer
+		request := aisast.Request{
 			RepoRoot:           workspace,
 			Revision:           commitSHA,
 			ReviewFocus:        guidance.ReviewFocus,
 			ReviewInstructions: guidance.ReviewInstructions,
 			IgnoreInstructions: guidance.IgnoreInstructions,
 			IgnoredPaths:       guidance.IgnoredPaths,
-		})
+		}
+		if inDepth {
+			skill = "sast-in-depth"
+			promptVersion = "v2-in-depth"
+			cloned := *analyzer
+			cloned.MaxFiles = 80
+			cloned.MaxSteps = 24
+			cloned.MaxTotalBytes = 720 * 1024
+			cloned.MaxFileBytes = 256 * 1024
+			analyzer = &cloned
+			request.MaxFiles = 80
+			request.MaxFileBytes = 256 * 1024
+			request.MaxTotalBytes = 720 * 1024
+		}
+		aiRunID, runErr := w.st.CreateAIRun(ctx, scanRunID, aiRuntime.Provider, aiRuntime.Model, skill, promptVersion, "")
+		if runErr != nil {
+			log.Error("create repository AI run failed", "error", runErr)
+		}
+		aiResult, aiErr := analyzer.Analyze(ctx, request)
 		if aiRunID != "" {
 			status := "succeeded"
 			message := ""

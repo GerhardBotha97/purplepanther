@@ -561,6 +561,7 @@ paths:
   /api/v1/repositories/{id}/scan:
     post:
       tags: [scans]
+      description: Queues a repository scan. Optional JSON body {"mode":"in_depth"} runs the repository-only In-depth SAST scan with expanded AI context and more verification steps.
       description: Maintainer-only. Queues a full repository scan of the default branch using the GitHub App installation.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }

@@ -680,6 +680,23 @@ func (s *Server) enqueueRepositoryScan(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "repository is archived"})
 		return
 	}
+	mode := ""
+	if r.Body != nil {
+		var body struct {
+			Mode string `json:"mode"`
+		}
+		if decodeErr := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&body); decodeErr != nil && !errors.Is(decodeErr, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid scan request"})
+			return
+		}
+		if strings.TrimSpace(body.Mode) != "" {
+			if strings.TrimSpace(body.Mode) != "in_depth" {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported scan mode; use in_depth"})
+				return
+			}
+			mode = "in_depth"
+		}
+	}
 	payload, err := json.Marshal(jobs.ScanRepository{
 		OrganizationID: target.OrganizationID,
 		RepositoryID:   target.ID,
@@ -687,12 +704,17 @@ func (s *Server) enqueueRepositoryScan(w http.ResponseWriter, r *http.Request) {
 		Owner:          target.Owner,
 		Repo:           target.Name,
 		Ref:            target.DefaultBranch,
+		Mode:           mode,
 	})
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "job payload failed"})
 		return
 	}
-	dedupe := fmt.Sprintf("repo-scan:%s:%s", target.ID, target.DefaultBranch)
+	modeLabel := "standard"
+	if mode == "in_depth" {
+		modeLabel = "in_depth"
+	}
+	dedupe := fmt.Sprintf("repo-scan:%s:%s:%s", target.ID, target.DefaultBranch, modeLabel)
 	jobID, err := s.store.EnqueueJob(ctx, "scan.repository", payload, dedupe)
 	if err != nil {
 		s.log.Error("enqueue repository scan failed", "error", err)

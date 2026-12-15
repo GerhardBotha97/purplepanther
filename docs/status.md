@@ -44,6 +44,11 @@ working slice and the remaining gaps; it is not a production-readiness claim.
 - Pull request scan job: fetch head tarball, extract with bounds, scan the diff
   with Betterleaks, optionally run AI SAST, persist findings, and publish
   advisory checks.
+- Repository **In-depth scan** mode (`POST /api/v1/repositories/{id}/scan` with
+  `{"mode":"in_depth"}`, or the **In-depth scan** button on repository detail):
+  repository scans only, running AI SAST with expanded file/byte budgets and a
+  larger tool-verification step budget. Recorded as an `in_depth` scan run and
+  `sast-in-depth` AI run.
 - Consolidated pull request security comment listing every finding. Scans with
   only low/informational/unknown findings stay comment-only; medium-or-higher
   scans add a signed one-click **Fix now** link, a **Copy fix** prompt page for

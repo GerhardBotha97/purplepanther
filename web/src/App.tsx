@@ -953,12 +953,15 @@ function App() {
     await api(`/api/v1/repositories/${repositoryId}/graph`, { method: "POST" });
   }, []);
 
-  const scanRepository = useCallback(async (repository: Repository) => {
+  const scanRepository = useCallback(async (repository: Repository, mode?: "in_depth") => {
     if (!canMaintain) return;
     setScanningRepository(repository.id);
     setError("");
     try {
-      const result = await api<{ job_id: string; status: string }>(`/api/v1/repositories/${repository.id}/scan`, { method: "POST" });
+      const result = await api<{ job_id: string; status: string }>(`/api/v1/repositories/${repository.id}/scan`, {
+        method: "POST",
+        body: JSON.stringify(mode ? { mode } : {}),
+      });
       notify(result.status === "already_queued" ? "A scan is already queued for this repository" : "Repository scan queued");
       await refresh();
     } catch (cause) {
@@ -1173,6 +1176,7 @@ function App() {
             githubConfigured={!!settings?.github_configured}
             scanning={scanningRepository === selectedRepository.id}
             onScan={() => void scanRepository(selectedRepository)}
+            onInDepthScan={() => void scanRepository(selectedRepository, "in_depth")}
             onOpenGraph={() => {
               setSelectedRepository(selectedRepository);
               setPage("graph");
@@ -1629,6 +1633,7 @@ function RepositoryDetailPage({
   githubConfigured,
   scanning,
   onScan,
+  onInDepthScan,
   onOpenGraph,
   onBack,
   onSelectFinding,
@@ -1643,6 +1648,7 @@ function RepositoryDetailPage({
   githubConfigured: boolean;
   scanning: boolean;
   onScan: () => void;
+  onInDepthScan: () => void;
   onOpenGraph: () => void;
   onBack: () => void;
   onSelectFinding: (id: string) => void;
@@ -1755,10 +1761,21 @@ function RepositoryDetailPage({
               Functionality graph
             </button>
             {canMaintain ? (
-              <button className="button" onClick={onScan} disabled={scanning || !githubConfigured || repository.archived}>
-                <Play size={14} />
-                {scanning ? "Queuing..." : "Scan repository"}
-              </button>
+              <>
+                <button
+                  className="button secondary"
+                  onClick={onInDepthScan}
+                  disabled={scanning || !githubConfigured || repository.archived}
+                  title="Deeper repository-only AI SAST scan with larger context and more verification steps"
+                >
+                  <Bot size={14} />
+                  {scanning ? "Queuing..." : "In-depth scan"}
+                </button>
+                <button className="button" onClick={onScan} disabled={scanning || !githubConfigured || repository.archived}>
+                  <Play size={14} />
+                  {scanning ? "Queuing..." : "Scan repository"}
+                </button>
+              </>
             ) : null}
           </div>
         </div>

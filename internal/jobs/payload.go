@@ -30,6 +30,7 @@ type ScanRepository struct {
 	Repo           string `json:"repo"`
 	Ref            string `json:"ref,omitempty"`
 	CommitSHA      string `json:"commit_sha,omitempty"`
+	Mode           string `json:"mode,omitempty"`
 }
 
 // ScanDemo requests a local demo scan without GitHub integration.
