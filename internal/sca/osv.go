@@ -68,6 +68,62 @@ type OSVVulnerability struct {
 	Withdrawn string `json:"withdrawn,omitempty"`
 }
 
+// NormalizedOSVAdvisory is a flattened OSV advisory ready for persistence.
+type NormalizedOSVAdvisory struct {
+	ID         string
+	Summary    string
+	Details    string
+	Aliases    []byte
+	Severity   []byte
+	Affected   []byte
+	ModifiedAt string
+	RawDigest  string
+}
+
+// NormalizeOSVResults flattens querybatch results into deduplicated advisory
+// records keyed by OSV id, including the ecosystem/name/version context that
+// produced each hit.
+func NormalizeOSVResults(queries []OSVQuery, results []OSVResult) []NormalizedOSVAdvisory {
+	seen := map[string]NormalizedOSVAdvisory{}
+	order := []string{}
+	for index, result := range results {
+		query := OSVQuery{}
+		if index < len(queries) {
+			query = queries[index]
+		}
+		for _, vuln := range result.Vulns {
+			if vuln.ID == "" {
+				continue
+			}
+			record, exists := seen[vuln.ID]
+			if !exists {
+				aliases, _ := json.Marshal(vuln.Aliases)
+				severity, _ := json.Marshal(vuln.Severity)
+				record = NormalizedOSVAdvisory{
+					ID: vuln.ID, Summary: vuln.Summary, Details: vuln.Details,
+					Aliases: aliases, Severity: severity, Affected: []byte(`[]`),
+					ModifiedAt: vuln.Modified, RawDigest: vuln.ID + ":" + vuln.Modified,
+				}
+				order = append(order, vuln.ID)
+			}
+			var affected []map[string]any
+			_ = json.Unmarshal(record.Affected, &affected)
+			affected = append(affected, map[string]any{
+				"ecosystem": query.Package.Ecosystem,
+				"package":   query.Package.Name,
+				"version":   query.Version,
+			})
+			record.Affected, _ = json.Marshal(affected)
+			seen[vuln.ID] = record
+		}
+	}
+	out := make([]NormalizedOSVAdvisory, 0, len(order))
+	for _, id := range order {
+		out = append(out, seen[id])
+	}
+	return out
+}
+
 // OSVResult is one result entry in an OSV querybatch response.
 type OSVResult struct {
 	Vulns []OSVVulnerability `json:"vulns,omitempty"`

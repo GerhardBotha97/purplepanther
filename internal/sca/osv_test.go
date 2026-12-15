@@ -56,6 +56,22 @@ func TestOSVQueryForPackage(t *testing.T) {
 	}
 }
 
+func TestNormalizeOSVResultsDeduplicates(t *testing.T) {
+	queries := []OSVQuery{OSVQueryForPackage("npm", "lodash", "4.17.20"), OSVQueryForPackage("npm", "lodash", "4.17.19")}
+	results := []OSVResult{
+		{Vulns: []OSVVulnerability{{ID: "GHSA-1", Summary: "one", Aliases: []string{"CVE-1"}}}},
+		{Vulns: []OSVVulnerability{{ID: "GHSA-1", Summary: "one"}, {ID: "GHSA-2", Summary: "two"}}},
+	}
+	advisories := NormalizeOSVResults(queries, results)
+	if len(advisories) != 2 || advisories[0].ID != "GHSA-1" || advisories[1].ID != "GHSA-2" {
+		t.Fatalf("unexpected advisories: %+v", advisories)
+	}
+	var affected []map[string]any
+	if err := json.Unmarshal(advisories[0].Affected, &affected); err != nil || len(affected) != 2 {
+		t.Fatalf("expected two merged affected contexts: %s err=%v", advisories[0].Affected, err)
+	}
+}
+
 func TestOSVQueryBatchValidatesCount(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"results":[]}`))
