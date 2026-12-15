@@ -305,6 +305,22 @@ export default function FunctionalityGraph({
     setRiskFilter("all");
   }, []);
 
+  const refreshMapsRef = useRef(onRefresh);
+  refreshMapsRef.current = onRefresh;
+  useEffect(() => {
+    const pending = repositories.some(
+      (repo) => !repo.graph_id && !loadedMaps[repo.id] && (repo.graph_status === "pending" || repo.graph_status === "building" || !repo.graph_status),
+    );
+    if (!pending || !refreshMapsRef.current) return;
+    const timer = window.setInterval(() => {
+      refreshMapsRef.current?.();
+      if (selectedRepoId && !record && error.toLowerCase().includes("no repository graph")) {
+        setReloadKey((key) => key + 1);
+      }
+    }, 8000);
+    return () => window.clearInterval(timer);
+  }, [repositories, loadedMaps, selectedRepoId, record, error]);
+
   const handleRepoChange = useCallback(
     (id: string) => {
       setSelectedRepoId(id);

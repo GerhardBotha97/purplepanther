@@ -54,6 +54,8 @@ func run(log *slog.Logger) error {
 		return runRunner(cfg, log)
 	case "migrate":
 		return runMigrate(cfg)
+	case "rotate-keys":
+		return runRotateKeys(cfg, log)
 	case "eval-ai-sast":
 		return runEvalAI(args[1:], cfg)
 	case "version":
@@ -270,6 +272,49 @@ func githubClient(cfg config.Config) (*github.Client, error) {
 	return github.New(cfg.GitHubAppID, cfg.GitHubPrivateKey, cfg.GitHubAPIURL)
 }
 
+func runRotateKeys(cfg config.Config, log *slog.Logger) error {
+	oldValue := os.Getenv("PURPLEPANTHER_OLD_ENCRYPTION_KEY")
+	if oldValue == "" {
+		return errors.New("PURPLEPANTHER_OLD_ENCRYPTION_KEY is required")
+	}
+	oldBox, err := secret.NewFromBase64(oldValue)
+	if err != nil {
+		return fmt.Errorf("old encryption key: %w", err)
+	}
+	newBox, err := loadSecretBox(cfg)
+	if err != nil {
+		return fmt.Errorf("new encryption key: %w", err)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	st, err := openStore(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	records, err := st.ListModelAPIKeys(ctx)
+	if err != nil {
+		return err
+	}
+	rotated := 0
+	for _, record := range records {
+		plain, err := oldBox.Decrypt(record.APIKeyCiphertext)
+		if err != nil {
+			return fmt.Errorf("decrypt model key for organization %s: %w", record.OrganizationID, err)
+		}
+		next, err := newBox.Encrypt(plain)
+		if err != nil {
+			return fmt.Errorf("encrypt model key for organization %s: %w", record.OrganizationID, err)
+		}
+		if err := st.UpdateModelAPIKeyCiphertext(ctx, record.OrganizationID, next); err != nil {
+			return err
+		}
+		rotated++
+	}
+	log.Info("model provider keys re-encrypted", "rotated", rotated)
+	return nil
+}
+
 func runMigrate(cfg config.Config) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -295,6 +340,7 @@ Usage:
   purplepanther worker           Run the PostgreSQL job worker
   purplepanther runner           Run the self-hosted verification runner
   purplepanther migrate          Apply embedded migrations
+  purplepanther rotate-keys      Re-encrypt stored model keys with a new encryption key
   purplepanther eval-ai-sast     Run the AI SAST evaluation corpus
   purplepanther version          Print the version
 

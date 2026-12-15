@@ -19,8 +19,26 @@
   server/worker, and revoke user sessions (they are stored hashed).
 - **GitHub App key / webhook secret**: update the App settings, then update
   `PURPLEPANTHER_GITHUB_*` and restart server/worker. Verify webhook deliveries.
-- **Encryption key rotation**: export the old key, decrypt/re-encrypt stored
-  provider keys with the new key before switching `PURPLEPANTHER_ENCRYPTION_KEY`.
+- **Encryption key rotation**: set the new key in
+  `PURPLEPANTHER_ENCRYPTION_KEY`/`PURPLEPANTHER_ENCRYPTION_KEY_FILE`, set the
+  previous key in `PURPLEPANTHER_OLD_ENCRYPTION_KEY`, and run
+  `purplepanther rotate-keys` (from the server container or binary with the same
+  database URL). It re-encrypts stored model provider keys in place; remove the
+  old-key env variable afterwards.
+
+## Selectable deployment options
+
+- **Release images**: run the `release-images` GitHub workflow and choose
+  registry namespace, version, push on/off, cosign signing on/off, and SBOM
+  generation. Local runs export compressed image tarballs as workflow artifacts.
+- **Secret/provider configuration**: operator environment variables remain the
+  default (direct env or `PURPLEPANTHER_ENCRYPTION_KEY_FILE` / Docker secrets);
+  external secret-manager injection can populate the same variables without
+  code changes.
+- **Verification runner**: choose the local Compose `runner` profile (default) or
+  point the worker at an external runner with `PURPLEPANTHER_RUNNER_URL` and
+  `PURPLEPANTHER_RUNNER_TOKEN`; set `PURPLEPANTHER_RUNNER_REQUIRE_DIGEST=true`
+  for production.
 
 ## Verification runner
 

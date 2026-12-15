@@ -842,6 +842,7 @@ function App() {
   const [demoRunning, setDemoRunning] = useState(false);
   const [syncingGitHub, setSyncingGitHub] = useState(false);
   const [scanningRepository, setScanningRepository] = useState<string | null>(null);
+  const [navOpen, setNavOpen] = useState(false);
 
   const canMaintain = roleRank(principal?.role) >= 2;
   const canAdmin = roleRank(principal?.role) >= 3;
@@ -1065,7 +1066,7 @@ function App() {
     <div className="app-shell">
       <a className="skip-link" href="#main-content">Skip to content</a>
       {loading ? <div className="loading-bar" role="progressbar" aria-label="Loading" /> : null}
-      <aside className="sidebar">
+      <aside className={navOpen ? "sidebar nav-open" : "sidebar"}>
         <div className="brand">
           <span className="brand-mark">P</span>
           <div>
@@ -1073,8 +1074,17 @@ function App() {
             <small>Application security</small>
           </div>
         </div>
+        <button
+          type="button"
+          className="nav-toggle"
+          aria-expanded={navOpen}
+          aria-controls="primary-nav"
+          onClick={() => setNavOpen((open) => !open)}
+        >
+          {navOpen ? "Close menu" : "Menu"}
+        </button>
 
-        <nav className="nav-groups" aria-label="Primary">
+        <nav className="nav-groups" id="primary-nav" aria-label="Primary">
           {availableGroups.map((group) => (
             <div className="nav-group" key={group.label}>
               <span className="nav-label">{group.label}</span>
@@ -1087,6 +1097,7 @@ function App() {
                     aria-current={item.id === page ? "page" : undefined}
                     onClick={() => {
                       setPage(item.id);
+                      setNavOpen(false);
                       if (window.location.hash !== `#${item.id}`) {
                         window.location.hash = item.id;
                       }

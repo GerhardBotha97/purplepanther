@@ -1,0 +1,70 @@
+name: release-images
+
+on:
+  workflow_dispatch:
+    inputs:
+      registry:
+        description: "Container registry namespace (for example ghcr.io/your-org)"
+        required: true
+        default: "ghcr.io/purplepanther"
+      version:
+        description: "Release tag/version"
+        required: true
+        default: "v0.1.0"
+      push:
+        description: "Push images after building"
+        type: boolean
+        default: false
+      sign:
+        description: "Sign pushed images with cosign keyless signing"
+        type: boolean
+        default: false
+      sbom:
+        description: "Generate and attach image SBOM/checksums"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target: [server, worker, runner]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: ${{ inputs.push }}
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: ${{ matrix.target }}
+          push: ${{ inputs.push }}
+          tags: ${{ inputs.registry }}/purplepanther-${{ matrix.target }}:${{ inputs.version }}
+          load: ${{ !inputs.push }}
+          sbom: ${{ inputs.sbom }}
+      - name: Save local image artifact
+        if: ${{ !inputs.push }}
+        run: docker save ${{ inputs.registry }}/purplepanther-${{ matrix.target }}:${{ inputs.version }} | gzip > purplepanther-${{ matrix.target }}-${{ inputs.version }}.tar.gz
+      - name: Upload local image artifact
+        if: ${{ !inputs.push }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: purplepanther-${{ matrix.target }}-${{ inputs.version }}
+          path: purplepanther-${{ matrix.target }}-${{ inputs.version }}.tar.gz
+      - name: Install cosign
+        if: ${{ inputs.push && inputs.sign }}
+        uses: sigstore/cosign-installer@v3
+      - name: Sign image
+        if: ${{ inputs.push && inputs.sign }}
+        run: cosign sign --yes ${{ inputs.registry }}/purplepanther-${{ matrix.target }}:${{ inputs.version }}

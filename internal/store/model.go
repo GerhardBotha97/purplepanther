@@ -40,6 +40,47 @@ func (s *Store) GetModelSettings(ctx context.Context, organizationID string) (Mo
 	return settings, nil
 }
 
+// ModelAPIKeyRecord is one encrypted provider key row for key rotation.
+type ModelAPIKeyRecord struct {
+	OrganizationID   string
+	APIKeyCiphertext string
+}
+
+// ListModelAPIKeys returns all non-empty encrypted model provider keys.
+func (s *Store) ListModelAPIKeys(ctx context.Context) ([]ModelAPIKeyRecord, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT organization_id::text, api_key_ciphertext
+		FROM model_settings
+		WHERE COALESCE(api_key_ciphertext, '') <> ''
+		ORDER BY organization_id
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list model api keys: %w", err)
+	}
+	defer rows.Close()
+	var out []ModelAPIKeyRecord
+	for rows.Next() {
+		var record ModelAPIKeyRecord
+		if err := rows.Scan(&record.OrganizationID, &record.APIKeyCiphertext); err != nil {
+			return nil, fmt.Errorf("scan model api key: %w", err)
+		}
+		out = append(out, record)
+	}
+	return out, rows.Err()
+}
+
+// UpdateModelAPIKeyCiphertext replaces one organization's encrypted provider key.
+func (s *Store) UpdateModelAPIKeyCiphertext(ctx context.Context, organizationID, ciphertext string) error {
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE model_settings
+		SET api_key_ciphertext = $2, updated_at = now()
+		WHERE organization_id = $1
+	`, organizationID, ciphertext); err != nil {
+		return fmt.Errorf("update model api key ciphertext: %w", err)
+	}
+	return nil
+}
+
 // UpsertModelSettings writes the organization's model configuration.
 func (s *Store) UpsertModelSettings(ctx context.Context, settings ModelSettings) error {
 	_, err := s.pool.Exec(ctx, `
