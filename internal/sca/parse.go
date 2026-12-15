@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -14,8 +15,15 @@ import (
 
 var requirementPattern = regexp.MustCompile(`^([A-Za-z0-9_.-]+)\s*==\s*([A-Za-z0-9_.+-]+)`)
 
+var skipInventoryDirs = map[string]bool{
+	".git": true, "node_modules": true, "vendor": true, "target": true,
+	"build": true, "dist": true, ".next": true, ".venv": true, "venv": true,
+	"__pycache__": true, ".terraform": true, ".gradle": true, "Pods": true,
+}
+
 // Analyze detects supported dependency files under root and returns one
-// normalized inventory. Unsupported or unpinned inputs become limitations.
+// normalized inventory. Manifests may live in nested projects/monorepos.
+// Unsupported or unpinned inputs become limitations.
 func Analyze(root string) (Inventory, error) {
 	info, err := os.Stat(root)
 	if err != nil {
@@ -42,48 +50,52 @@ func Analyze(root string) (Inventory, error) {
 		inventory.Packages = append(inventory.Packages, pkg)
 	}
 
-	if fileExists(root, "package-lock.json") {
-		pkgs, limitations, err := parseNPMLock(filepath.Join(root, "package-lock.json"))
-		if err != nil {
-			return Inventory{}, err
+	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
 		}
-		for _, pkg := range pkgs {
+		if entry.IsDir() {
+			if path != root && skipInventoryDirs[entry.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		var packages []Package
+		var limitations []string
+		switch entry.Name() {
+		case "package-lock.json":
+			packages, limitations, err = parseNPMLock(path)
+		case "requirements.txt":
+			packages, limitations, err = parseRequirements(path)
+		case "go.mod":
+			packages, err = parseGoMod(path)
+		case "Cargo.lock":
+			packages, err = parseCargoLock(path)
+		default:
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		for _, pkg := range packages {
+			pkg.SourceFile = rel
 			add(pkg)
 		}
-		inventory.Files = append(inventory.Files, "package-lock.json")
-		inventory.Limitations = append(inventory.Limitations, limitations...)
+		inventory.Files = append(inventory.Files, rel)
+		for _, limitation := range limitations {
+			inventory.Limitations = append(inventory.Limitations, rel+": "+limitation)
+		}
+		return nil
+	})
+	if err != nil {
+		return Inventory{}, err
 	}
-	if fileExists(root, "requirements.txt") {
-		pkgs, limitations, err := parseRequirements(filepath.Join(root, "requirements.txt"))
-		if err != nil {
-			return Inventory{}, err
-		}
-		for _, pkg := range pkgs {
-			add(pkg)
-		}
-		inventory.Files = append(inventory.Files, "requirements.txt")
-		inventory.Limitations = append(inventory.Limitations, limitations...)
-	}
-	if fileExists(root, "go.mod") {
-		pkgs, err := parseGoMod(filepath.Join(root, "go.mod"))
-		if err != nil {
-			return Inventory{}, err
-		}
-		for _, pkg := range pkgs {
-			add(pkg)
-		}
-		inventory.Files = append(inventory.Files, "go.mod")
-	}
-	if fileExists(root, "Cargo.lock") {
-		pkgs, err := parseCargoLock(filepath.Join(root, "Cargo.lock"))
-		if err != nil {
-			return Inventory{}, err
-		}
-		for _, pkg := range pkgs {
-			add(pkg)
-		}
-		inventory.Files = append(inventory.Files, "Cargo.lock")
-	}
+
 	if fileExists(root, "licenses.json") {
 		licenses, err := loadLicenses(filepath.Join(root, "licenses.json"))
 		if err == nil {
@@ -95,6 +107,7 @@ func Analyze(root string) (Inventory, error) {
 			}
 		}
 	}
+	sort.Strings(inventory.Files)
 
 	sort.SliceStable(inventory.Packages, func(i, j int) bool {
 		a, b := inventory.Packages[i], inventory.Packages[j]
@@ -104,7 +117,10 @@ func Analyze(root string) (Inventory, error) {
 		if a.Name != b.Name {
 			return a.Name < b.Name
 		}
-		return a.Version < b.Version
+		if a.Version != b.Version {
+			return a.Version < b.Version
+		}
+		return a.SourceFile < b.SourceFile
 	})
 	if inventory.Packages == nil {
 		inventory.Packages = []Package{}

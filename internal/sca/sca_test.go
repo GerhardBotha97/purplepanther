@@ -60,3 +60,42 @@ func TestAnalyzeAndMatch(t *testing.T) {
 		}
 	}
 }
+
+func TestAnalyzeNestedManifests(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, body string) {
+		t.Helper()
+		path := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("apps/web/package-lock.json", `{"packages":{"":{},"node_modules/lodash":{"version":"4.17.20"}}}`)
+	write("services/api/requirements.txt", "requests==2.25.0\n")
+	write("services/pay/go.mod", "module pay\n\nrequire golang.org/x/text v0.3.5\n")
+	write("services/worker/Cargo.lock", "[[package]]\nname = \"time\"\nversion = \"0.1.44\"\n")
+	write("node_modules/ignored/package-lock.json", `{"packages":{"node_modules/ignored":{"version":"1.0.0"}}}`)
+
+	inventory, err := Analyze(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inventory.Packages) != 4 {
+		t.Fatalf("expected 4 nested packages, got %d: %+v", len(inventory.Packages), inventory.Packages)
+	}
+	files := map[string]bool{}
+	for _, file := range inventory.Files {
+		files[file] = true
+	}
+	for _, want := range []string{"apps/web/package-lock.json", "services/api/requirements.txt", "services/pay/go.mod", "services/worker/Cargo.lock"} {
+		if !files[want] {
+			t.Errorf("missing inventory file %q: %v", want, inventory.Files)
+		}
+	}
+	if files["node_modules/ignored/package-lock.json"] {
+		t.Fatal("node_modules should be skipped")
+	}
+}
