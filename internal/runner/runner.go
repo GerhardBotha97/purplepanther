@@ -37,6 +37,17 @@ type Options struct {
 	SetupTimeout   time.Duration
 	Concurrency    int
 	MaxOutputBytes int
+	RequireDigest  bool
+}
+
+func validatePinnedImage(image string, requireDigest bool) error {
+	if strings.TrimSpace(image) == "" {
+		return fmt.Errorf("runner image is empty")
+	}
+	if requireDigest && !strings.Contains(image, "@sha256:") {
+		return fmt.Errorf("runner image %q must be pinned by digest (@sha256:...)", image)
+	}
+	return nil
 }
 
 // Runner serves the internal verification HTTP API.
@@ -204,6 +215,10 @@ func (r *Runner) runPhase(ctx context.Context, label, workspace string, projects
 		if image == "" {
 			phase.Status = "error"
 			return phase, fmt.Errorf("no runner image configured for %q", project.Runner)
+		}
+		if err := validatePinnedImage(image, r.opts.RequireDigest); err != nil {
+			phase.Status = "error"
+			return phase, err
 		}
 		projectDir := workspace
 		if project.Path != "." {

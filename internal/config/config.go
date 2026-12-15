@@ -72,6 +72,7 @@ type Config struct {
 	RunnerImageRust      string
 	RunnerCommandTimeout time.Duration
 	RunnerConcurrency    int
+	RunnerRequireDigest  bool
 }
 
 // Load reads configuration from the environment and applies local-development
@@ -123,6 +124,7 @@ func Load() (Config, error) {
 		RunnerImageNode:     env("PURPLEPANTHER_RUNNER_IMAGE_NODE", "node:24-bookworm-slim"),
 		RunnerImageGo:       env("PURPLEPANTHER_RUNNER_IMAGE_GO", "golang:1.27-alpine"),
 		RunnerImageRust:     env("PURPLEPANTHER_RUNNER_IMAGE_RUST", "rust:1-alpine"),
+		RunnerRequireDigest: envBool("PURPLEPANTHER_RUNNER_REQUIRE_DIGEST", false),
 	}
 
 	var err error

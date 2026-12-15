@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -30,13 +31,14 @@ import (
 
 // Server exposes the HTTP API and the console.
 type Server struct {
-	cfg     config.Config
-	store   *store.Store
-	log     *slog.Logger
-	github  *github.Client
-	auth    *auth.Manager
-	limiter *rateLimiter
-	box     *secret.Box
+	cfg          config.Config
+	store        *store.Store
+	log          *slog.Logger
+	github       *github.Client
+	auth         *auth.Manager
+	limiter      *rateLimiter
+	loginLimiter *loginLimiter
+	box          *secret.Box
 }
 
 // New creates an API server.
@@ -44,7 +46,7 @@ func New(cfg config.Config, st *store.Store, log *slog.Logger, gh *github.Client
 	if authManager == nil {
 		authManager = auth.NewManager(nil, false, auth.RoleAdmin)
 	}
-	return &Server{cfg: cfg, store: st, log: log, github: gh, auth: authManager, limiter: newRateLimiter(), box: box}
+	return &Server{cfg: cfg, store: st, log: log, github: gh, auth: authManager, limiter: newRateLimiter(), loginLimiter: newLoginLimiter(), box: box}
 }
 
 // Handler returns the complete HTTP handler stack.
@@ -189,10 +191,25 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid login request"})
 		return
 	}
+	client := r.RemoteAddr
+	if host, _, splitErr := net.SplitHostPort(client); splitErr == nil {
+		client = host
+	}
+	limitKey := client + "|" + strings.ToLower(strings.TrimSpace(body.Username))
+	if allowed, wait := s.loginLimiter.allow(limitKey); !allowed {
+		seconds := int(wait.Seconds())
+		if seconds < 1 {
+			seconds = 1
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(seconds))
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many login attempts; try again later"})
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	principal, token, err := s.auth.Login(ctx, body.Username, body.Password)
 	if err != nil {
+		s.loginLimiter.fail(limitKey)
 		status := http.StatusUnauthorized
 		if errors.Is(err, auth.ErrDisabledUser) {
 			status = http.StatusForbidden
@@ -200,6 +217,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, status, map[string]string{"error": "invalid username or password"})
 		return
 	}
+	s.loginLimiter.reset(limitKey)
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": principal})
 }
 

@@ -1,0 +1,119 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"testing"
+)
+
+// TestGraphStoreIntegration runs only when PURPLEPANTHER_TEST_DATABASE_URL is
+// set (the CI integration job provides a disposable PostgreSQL service).
+func TestGraphStoreIntegration(t *testing.T) {
+	dsn := os.Getenv("PURPLEPANTHER_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("PURPLEPANTHER_TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	st, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	orgID, err := st.DefaultOrganizationID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instID, err := st.UpsertInstallation(ctx, orgID, 900000001, "integration-test", "Organization")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoID, err := st.UpsertRepository(ctx, orgID, instID, 900000002, "integration", "graph-test", "integration/graph-test", "main", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.pool.Exec(context.Background(), `DELETE FROM repositories WHERE id = $1`, repoID)
+
+	graph := []byte(`{"schema_version":1,"extractor_version":2,"stats":{"nodes":2,"edges":1,"subsystems":1},"nodes":[],"edges":[]}`)
+	if err := st.SaveRepositoryGraph(ctx, orgID, repoID, "", "rev1", graph); err != nil {
+		t.Fatal(err)
+	}
+	latest, err := st.LatestRepositoryGraph(ctx, repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snapshot map[string]any
+	if err := json.Unmarshal(latest.Graph, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if snapshot["extractor_version"].(float64) != 2 || latest.Revision != "rev1" {
+		t.Fatalf("unexpected latest graph: %+v", latest)
+	}
+
+	// A repository with an outdated extractor version is queued for rebuild.
+	outdatedRepo, err := st.UpsertRepository(ctx, orgID, instID, 900000003, "integration", "graph-old", "integration/graph-old", "main", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.pool.Exec(context.Background(), `DELETE FROM repositories WHERE id = $1`, outdatedRepo)
+	if err := st.SaveRepositoryGraph(ctx, orgID, outdatedRepo, "", "old", []byte(`{"schema_version":1,"extractor_version":1,"stats":{"nodes":0,"edges":0,"subsystems":0},"nodes":[],"edges":[]}`)); err != nil {
+		t.Fatal(err)
+	}
+	targets, err := st.ListRepositoriesWithoutGraph(ctx, 100, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, target := range targets {
+		if target.ID == outdatedRepo {
+			found = true
+		}
+		if target.ID == repoID {
+			t.Fatalf("up-to-date repo %s should not be listed", repoID)
+		}
+	}
+	if !found {
+		t.Fatal("outdated extractor snapshot was not scheduled for rebuild")
+	}
+
+	// Findings overlay query returns active findings only.
+	if _, err := st.pool.Exec(ctx, `
+		INSERT INTO findings (organization_id, repository_id, engine, fingerprint, title, severity, status)
+		VALUES ($1, $2, 'test', 'fp-open', 'Open issue', 'high', 'open'),
+		       ($1, $2, 'test', 'fp-fixed', 'Fixed issue', 'critical', 'remediated')
+	`, orgID, repoID); err != nil {
+		t.Fatal(err)
+	}
+	findings, err := st.ListRepositoryGraphFindings(ctx, repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(findings) != 1 || findings[0].Title != "Open issue" || findings[0].Severity != "high" {
+		t.Fatalf("unexpected graph findings: %+v", findings)
+	}
+
+	// Retention keeps the latest snapshot but prunes superseded old ones.
+	if err := st.SaveRepositoryGraph(ctx, orgID, repoID, "", "rev2", graph); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.pool.Exec(ctx, `
+		UPDATE repository_graphs SET created_at = now() - interval '120 days'
+		WHERE repository_id = $1 AND revision = 'rev1'
+	`, repoID); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := st.RunRetention(ctx, 30, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.RepositoryGraphs < 1 {
+		t.Fatalf("expected superseded graph to be pruned, stats=%+v", stats)
+	}
+	remaining, err := st.LatestRepositoryGraph(ctx, repoID)
+	if err != nil || remaining.Revision != "rev2" {
+		t.Fatalf("latest graph should survive retention: %+v err=%v", remaining, err)
+	}
+}

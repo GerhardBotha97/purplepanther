@@ -225,6 +225,7 @@ func runRunner(cfg config.Config, log *slog.Logger) error {
 		},
 		CommandTimeout: cfg.RunnerCommandTimeout,
 		Concurrency:    cfg.RunnerConcurrency,
+		RequireDigest:  cfg.RunnerRequireDigest,
 	})
 	srv := &http.Server{
 		Addr:              cfg.RunnerAddr,
