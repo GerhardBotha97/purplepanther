@@ -207,6 +207,30 @@ type RemediationItem = {
   detail?: string;
 };
 
+type VerificationProject = {
+  path: string;
+  runner: string;
+  commands: string[];
+  network?: boolean;
+};
+
+type VerificationConfig = {
+  repository_id?: string;
+  enabled: boolean;
+  projects: VerificationProject[];
+  updated_by?: string;
+  updated_at?: string;
+};
+
+type VerificationRun = {
+  id: string;
+  repository_id: string;
+  remediation_id: string;
+  status: string;
+  summary: string;
+  created_at: string;
+};
+
 type Remediation = {
   id: string;
   repository_id: string;
@@ -234,6 +258,7 @@ type Remediation = {
   finished_at?: string;
   updated_at: string;
   items: RemediationItem[];
+  verification?: VerificationRun;
 };
 
 type PullRequestReview = {
@@ -1625,6 +1650,9 @@ function RepositoryDetailPage({
   const [detail, setDetail] = useState<RepositoryDetail | null>(null);
   const [settings, setSettings] = useState<RepositorySettings | null>(null);
   const [profile, setProfile] = useState<RepositoryProfileRecord | null>(null);
+  const [verification, setVerification] = useState<VerificationConfig | null>(null);
+  const [verificationError, setVerificationError] = useState("");
+  const [savingVerification, setSavingVerification] = useState(false);
   const [denied, setDenied] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -1635,12 +1663,14 @@ function RepositoryDetailPage({
       api<RepositoryDetail>(`/api/v1/repositories/${repository.id}`),
       api<RepositorySettings>(`/api/v1/repositories/${repository.id}/settings`),
       api<RepositoryProfileRecord>(`/api/v1/repositories/${repository.id}/profile`).catch(() => null),
+      api<VerificationConfig>(`/api/v1/repositories/${repository.id}/verification`).catch(() => null),
     ])
-      .then(([detailData, settingsData, profileData]) => {
+      .then(([detailData, settingsData, profileData, verificationData]) => {
         if (!active) return;
         setDetail(detailData);
         setSettings(settingsData);
         setProfile(profileData);
+        setVerification(verificationData);
         setDenied(settingsData.denied_licenses.join(", "));
       })
       .catch((cause) => {
@@ -1672,6 +1702,36 @@ function RepositoryDetailPage({
       setError(cause instanceof Error ? cause.message : "Unable to save repository policy");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const updateVerificationProject = (index: number, patch: Partial<VerificationProject>) => {
+    setVerification((current) => current ? {
+      ...current,
+      projects: current.projects.map((project, itemIndex) => itemIndex === index ? { ...project, ...patch } : project),
+    } : current);
+  };
+
+  const saveVerification = async () => {
+    if (!verification) return;
+    setSavingVerification(true);
+    setVerificationError("");
+    try {
+      const projects = verification.projects.map((project) => ({
+        ...project,
+        commands: project.commands.map((command) => command.trim()).filter(Boolean),
+      }));
+      const updated = await api<VerificationConfig>(`/api/v1/repositories/${repository.id}/verification`, {
+        method: "PUT",
+        body: JSON.stringify({ enabled: verification.enabled, projects }),
+      });
+      setVerification(updated);
+      notify("Verification runner settings saved");
+      onChanged();
+    } catch (cause) {
+      setVerificationError(cause instanceof Error ? cause.message : "Unable to save verification settings");
+    } finally {
+      setSavingVerification(false);
     }
   };
 
@@ -1758,6 +1818,104 @@ function RepositoryDetailPage({
               <div className="readonly-banner"><Eye size={15} /> Only administrators can change repository policy.</div>
             )}
           </>
+        ) : <div className="skeleton-block" />}
+      </section>
+
+      <section className="panel">
+        <PanelHeading
+          title="Verification runner"
+          subtitle="PurplePanther runs trusted baseline and candidate commands in ephemeral containers before opening a fix pull request."
+        />
+        {verificationError ? <div className="alert"><AlertTriangle size={16} /> {verificationError}</div> : null}
+        {verification ? (
+          canAdmin ? (
+            <>
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={verification.enabled}
+                  onChange={(event) => setVerification({ ...verification, enabled: event.target.checked })}
+                />
+                Require verification before Fix now opens a pull request
+              </label>
+              <div className="verification-list">
+                {verification.projects.map((project, index) => (
+                  <div className="verification-project" key={index}>
+                    <div className="form-grid">
+                      <label>
+                        Project path
+                        <input
+                          value={project.path}
+                          placeholder=". or apps/web"
+                          onChange={(event) => updateVerificationProject(index, { path: event.target.value })}
+                        />
+                      </label>
+                      <label>
+                        Runner
+                        <select
+                          value={project.runner}
+                          onChange={(event) => updateVerificationProject(index, { runner: event.target.value })}
+                        >
+                          <option value="python">Python</option>
+                          <option value="node">Node.js</option>
+                          <option value="go">Go</option>
+                          <option value="rust">Rust</option>
+                        </select>
+                      </label>
+                    </div>
+                    <label>
+                      Commands — one per line
+                      <textarea
+                        value={project.commands.join("\n")}
+                        placeholder="python -m pytest -q"
+                        onChange={(event) => updateVerificationProject(index, { commands: event.target.value.split("\n") })}
+                      />
+                    </label>
+                    <label className="checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={!!project.network}
+                        onChange={(event) => updateVerificationProject(index, { network: event.target.checked })}
+                      />
+                      Allow network access for dependency install/tests (reduces container isolation)
+                    </label>
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() => setVerification({ ...verification, projects: verification.projects.filter((_, itemIndex) => itemIndex !== index) })}
+                    >
+                      Remove project
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <div className="form-actions">
+                <button
+                  type="button"
+                  className="button secondary"
+                  onClick={() => setVerification({ ...verification, projects: [...verification.projects, { path: ".", runner: "python", commands: [], network: false }] })}
+                >
+                  Add project
+                </button>
+                <button className="button" onClick={() => void saveVerification()} disabled={savingVerification}>
+                  <CheckCircle2 size={15} />
+                  {savingVerification ? "Saving..." : "Save verification"}
+                </button>
+              </div>
+              <p className="subtle">
+                Baseline commands run on the original PR revision; candidate commands run after fixes. Failures block the fix PR.
+                Commands execute inside temporary non-root, read-only containers with network disabled unless enabled above.
+              </p>
+            </>
+          ) : (
+            <>
+              <div className="detail-grid">
+                <Detail label="Status" value={verification.enabled ? "Required for fix PRs" : "Not required"} />
+                <Detail label="Projects" value={verification.projects.length ? verification.projects.map((project) => `${project.path} (${project.runner})`).join(", ") : "None"} />
+              </div>
+              <div className="readonly-banner"><Eye size={15} /> Only administrators can change verification runner settings.</div>
+            </>
+          )
         ) : <div className="skeleton-block" />}
       </section>
 
@@ -2517,6 +2675,13 @@ function RemediationsPage({
                 </div>
               </div>
               {remediation.error ? <div className="alert"><AlertTriangle size={15} /> {remediation.error}</div> : null}
+              {remediation.verification ? (
+                <div className="badge-row">
+                  <span className="subtle">Verification</span>
+                  <StatusBadge value={remediation.verification.status} />
+                  <span className="subtle">{remediation.verification.summary}</span>
+                </div>
+              ) : null}
               {remediation.branch_name ? (
                 <p className="subtle mono">branch: {remediation.branch_name}</p>
               ) : null}

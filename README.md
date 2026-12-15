@@ -31,8 +31,9 @@ generation, and license policy in one review and findings workflow.
 The authoritative product plan is [plan.md](./plan.md). Architecture and trust
 boundaries are in [docs/architecture.md](./docs/architecture.md), the AI SAST
 harness is documented in [docs/ai-sast.md](./docs/ai-sast.md), GitHub App
-setup is in [docs/github-app.md](./docs/github-app.md), authentication and RBAC
-are in [docs/authorization.md](./docs/authorization.md), notifications are in
+setup is in [docs/github-app.md](./docs/github-app.md), verification runners
+are in [docs/verification-runners.md](./docs/verification-runners.md),
+authentication and RBAC are in [docs/authorization.md](./docs/authorization.md), notifications are in
 [docs/notifications.md](./docs/notifications.md), review guidance is in
 [docs/review-guidance.md](./docs/review-guidance.md), accessibility and browser
 support are in [docs/accessibility.md](./docs/accessibility.md), the

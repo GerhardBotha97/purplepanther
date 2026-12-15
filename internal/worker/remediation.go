@@ -15,6 +15,7 @@ import (
 	"github.com/purplepanther/purplepanther/internal/jobs"
 	"github.com/purplepanther/purplepanther/internal/remediate"
 	"github.com/purplepanther/purplepanther/internal/store"
+	"github.com/purplepanther/purplepanther/internal/verify"
 )
 
 func (w *worker) runRemediation(ctx context.Context, log *slog.Logger, job *store.Job) error {
@@ -93,9 +94,72 @@ func (w *worker) runRemediation(ctx context.Context, log *slog.Logger, job *stor
 	if err := w.fetchRevisionWorkspace(ctx, payload.Owner, payload.Repo, payload.HeadSHA, token, workspace); err != nil {
 		return fail(nil, fmt.Errorf("prepare remediation workspace: %w", err))
 	}
+	verificationConfig, err := w.st.GetVerificationConfig(ctx, payload.RepositoryID)
+	if err != nil {
+		return fail(nil, fmt.Errorf("load verification configuration: %w", err))
+	}
+	verificationEnabled := verificationConfig.Enabled && len(verificationConfig.Projects) > 0
+	baselineWorkspace := filepath.Join(w.opts.WorkspaceDir, "remediation-baseline-"+job.ID)
+	if verificationEnabled {
+		defer os.RemoveAll(baselineWorkspace)
+		if err := copyWorkspaceTree(workspace, baselineWorkspace); err != nil {
+			return fail(nil, fmt.Errorf("prepare baseline verification workspace: %w", err))
+		}
+	}
 	result, err := remediate.ApplyWithSAST(workspace, findings, w.sastRemediationFixer(ctx, log, rm, workspace))
 	if err != nil {
 		return fail(nil, fmt.Errorf("apply remediation: %w", err))
+	}
+
+	var verification *verify.Run
+	if result.FixedCount > 0 {
+		if verificationEnabled {
+			if w.opts.Verifier == nil {
+				summary := "Verification runner is not configured for this PurplePanther deployment."
+				run, saveErr := w.st.SaveVerificationRun(ctx, payload.OrganizationID, payload.RepositoryID, rm.ID, "error", summary, verify.Result{Status: "error", Error: summary})
+				if saveErr == nil {
+					verification = &run
+				}
+				return fail(&result, errors.New(summary))
+			}
+			runnerResult, verifyErr := w.opts.Verifier.Verify(ctx, verify.Spec{
+				RemediationID: rm.ID,
+				Repository:    payload.Owner + "/" + payload.Repo,
+				Projects:      verificationConfig.Projects,
+			}, baselineWorkspace, workspace)
+			if verifyErr != nil {
+				summary := verifyErr.Error()
+				run, saveErr := w.st.SaveVerificationRun(ctx, payload.OrganizationID, payload.RepositoryID, rm.ID, "error", summary, verify.Result{Status: "error", Error: summary})
+				if saveErr == nil {
+					verification = &run
+				}
+				return fail(&result, fmt.Errorf("verification runner failed: %w", verifyErr))
+			}
+			status := runnerResult.Status
+			switch status {
+			case "passed", "failed", "baseline_failed", "error":
+			default:
+				status = "error"
+			}
+			summary := runnerResult.Summary
+			if summary == "" {
+				summary = verify.Summarize(runnerResult)
+			}
+			run, saveErr := w.st.SaveVerificationRun(ctx, payload.OrganizationID, payload.RepositoryID, rm.ID, status, summary, runnerResult)
+			if saveErr != nil {
+				return fail(&result, fmt.Errorf("record verification result: %w", saveErr))
+			}
+			verification = &run
+			if status != "passed" {
+				return fail(&result, fmt.Errorf("verification %s: %s", status, summary))
+			}
+		} else {
+			summary := "No verification runner projects are configured for this repository."
+			run, saveErr := w.st.SaveVerificationRun(ctx, payload.OrganizationID, payload.RepositoryID, rm.ID, "not_configured", summary, verify.Result{})
+			if saveErr == nil {
+				verification = &run
+			}
+		}
 	}
 
 	branchName := ""
@@ -133,7 +197,7 @@ func (w *worker) runRemediation(ctx context.Context, log *slog.Logger, job *stor
 			fixPRNumber = existingPR.Number
 			fixPRURL = existingPR.HTMLURL
 		} else {
-			fixPR, err := w.createFixPullRequest(ctx, log, payload, rm, result, workspace, token, branchName, headRef, parentSHA)
+			fixPR, err := w.createFixPullRequest(ctx, log, payload, rm, result, workspace, token, branchName, headRef, parentSHA, verification)
 			if err != nil {
 				return fail(&result, err)
 			}
@@ -148,6 +212,14 @@ func (w *worker) runRemediation(ctx context.Context, log *slog.Logger, job *stor
 	summary := fmt.Sprintf("%d finding(s) require manual review; no safe automated fixes were available.", needsReview)
 	if result.FixedCount > 0 {
 		summary = fmt.Sprintf("%d automated fix(es) proposed, %d item(s) need manual review.", result.FixedCount, needsReview)
+		if verification != nil {
+			switch verification.Status {
+			case "passed":
+				summary += " Verification passed."
+			case "not_configured":
+				summary += " Verification not configured."
+			}
+		}
 		if needsReview == 0 {
 			status = "succeeded"
 		} else {
@@ -233,7 +305,7 @@ func (w *worker) fetchRevisionWorkspace(ctx context.Context, owner, repo, sha, t
 	return nil
 }
 
-func (w *worker) createFixPullRequest(ctx context.Context, log *slog.Logger, payload jobs.RemediatePullRequest, rm store.Remediation, result remediate.Result, workspace, token, branchName, baseRef, parentSHA string) (github.PullRequestInfo, error) {
+func (w *worker) createFixPullRequest(ctx context.Context, log *slog.Logger, payload jobs.RemediatePullRequest, rm store.Remediation, result remediate.Result, workspace, token, branchName, baseRef, parentSHA string, verification *verify.Run) (github.PullRequestInfo, error) {
 	parentTreeSHA, err := w.opts.GitHub.GetCommitTreeSHA(ctx, payload.Owner, payload.Repo, token, parentSHA)
 	if err != nil {
 		return github.PullRequestInfo{}, fmt.Errorf("read revision tree: %w", err)
@@ -287,7 +359,7 @@ func (w *worker) createFixPullRequest(ctx context.Context, log *slog.Logger, pay
 		Title: fmt.Sprintf("fix: PurplePanther remediation for PR #%d", payload.Number),
 		Head:  branchName,
 		Base:  baseRef,
-		Body:  remediationPullRequestBody(payload.Number, rm.HeadRevision, result, rm.Items, consoleURL),
+		Body:  remediationPullRequestBody(payload.Number, rm.HeadRevision, result, rm.Items, consoleURL, verification),
 	})
 	if err != nil {
 		return github.PullRequestInfo{}, fmt.Errorf("open fix pull request: %w", err)
@@ -353,7 +425,7 @@ func remediationCommitMessage(prNumber int, rm store.Remediation, result remedia
 	return b.String()
 }
 
-func remediationPullRequestBody(prNumber int, revision string, result remediate.Result, items []store.RemediationItem, consoleURL string) string {
+func remediationPullRequestBody(prNumber int, revision string, result remediate.Result, items []store.RemediationItem, consoleURL string, verification *verify.Run) string {
 	var b strings.Builder
 	b.WriteString("## PurplePanther remediation\n\n")
 	fmt.Fprintf(&b, "Automated fixes for pull request #%d at revision `%s`.\n\n", prNumber, shortRevision(revision))
@@ -416,6 +488,7 @@ func remediationPullRequestBody(prNumber int, revision string, result remediate.
 		}
 		b.WriteString("\n")
 	}
+	b.WriteString(remediationVerificationSection(verification))
 	if consoleURL != "" {
 		fmt.Fprintf(&b, "Tracked in PurplePanther: %s\n", consoleURL)
 	}

@@ -83,6 +83,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/integrations/github/sync", s.requireRole(auth.RoleAdmin, s.syncGitHubIntegration))
 	mux.HandleFunc("GET /api/v1/repositories/{id}/settings", s.requireRole(auth.RoleViewer, s.repositorySettings))
 	mux.HandleFunc("PUT /api/v1/repositories/{id}/settings", s.requireRole(auth.RoleAdmin, s.updateRepositorySettings))
+	mux.HandleFunc("GET /api/v1/repositories/{id}/verification", s.requireRole(auth.RoleViewer, s.repositoryVerification))
+	mux.HandleFunc("PUT /api/v1/repositories/{id}/verification", s.requireRole(auth.RoleAdmin, s.updateRepositoryVerification))
 	mux.HandleFunc("GET /api/v1/findings", s.requireRole(auth.RoleViewer, s.findings))
 	mux.HandleFunc("GET /api/v1/findings/{id}", s.requireRole(auth.RoleViewer, s.findingDetail))
 	mux.HandleFunc("PATCH /api/v1/findings/{id}", s.requireRole(auth.RoleMaintainer, s.updateFinding))

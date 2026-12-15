@@ -374,6 +374,41 @@ p { color: var(--muted); line-height: 1.5; }
 .status-offered, .status-pending, .status-fixed { color: #ddd6fe; border-color: rgba(167, 139, 250, 0.35); background: rgba(167, 139, 250, 0.08); }
 .status-partial, .status-manual_required, .status-manual, .status-skipped { color: #fde68a; border-color: rgba(251, 191, 36, 0.35); background: rgba(251, 191, 36, 0.08); }
 
+.verification-list { display: grid; gap: 12px; margin: 14px 0; }
+.verification-project {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+  padding: 12px;
+  display: grid;
+  gap: 10px;
+}
+.verification-project label { display: grid; gap: 6px; color: var(--muted); font-size: 11px; }
+.verification-project textarea {
+  width: 100%;
+  min-height: 88px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 10px;
+  font-family: "SFMono-Regular", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  resize: vertical;
+}
+.verification-project input:not([type="checkbox"]), .verification-project select {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 9px 10px;
+}
+.status-passed { color: #a7f3d0; border-color: rgba(52, 211, 153, 0.35); background: rgba(52, 211, 153, 0.08); }
+.status-baseline_failed { color: #fde68a; border-color: rgba(251, 191, 36, 0.35); background: rgba(251, 191, 36, 0.08); }
+.status-error { color: #fecdd3; border-color: rgba(251, 113, 133, 0.35); background: rgba(251, 113, 133, 0.08); }
+.status-not_configured { color: #cbd5e1; border-color: var(--line); background: var(--surface-2); }
+
 .remediation-list { display: grid; gap: 14px; }
 .remediation-card {
   border: 1px solid var(--line);

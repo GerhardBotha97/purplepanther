@@ -39,3 +39,10 @@ COPY --from=betterleaks /out/betterleaks /usr/local/bin/betterleaks
 WORKDIR /app
 ENTRYPOINT ["/usr/local/bin/purplepanther"]
 CMD ["worker"]
+
+FROM alpine:3.22 AS runner
+RUN apk add --no-cache ca-certificates docker-cli
+COPY --from=build /out/purplepanther /usr/local/bin/purplepanther
+WORKDIR /app
+ENTRYPOINT ["/usr/local/bin/purplepanther"]
+CMD ["runner"]

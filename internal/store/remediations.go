@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/purplepanther/purplepanther/internal/verify"
 )
 
 // RemediationItem describes how one finding is handled by a remediation.
@@ -58,6 +60,7 @@ type Remediation struct {
 	FinishedAt           *time.Time        `json:"finished_at,omitempty"`
 	UpdatedAt            time.Time         `json:"updated_at"`
 	Items                []RemediationItem `json:"items"`
+	Verification         *verify.Run       `json:"verification,omitempty"`
 }
 
 // ScanRunFinding is a finding occurrence produced by a single scan run.
@@ -347,6 +350,11 @@ func (s *Store) GetRemediation(ctx context.Context, id string) (Remediation, err
 		return Remediation{}, err
 	}
 	r.Items = items
+	verification, err := s.latestVerificationRun(ctx, r.ID)
+	if err != nil {
+		return Remediation{}, err
+	}
+	r.Verification = verification
 	return r, nil
 }
 
@@ -510,6 +518,11 @@ func (s *Store) ListRemediations(ctx context.Context, limit, offset int, allowed
 			return nil, 0, err
 		}
 		out[i].Items = items
+		verification, err := s.latestVerificationRun(ctx, out[i].ID)
+		if err != nil {
+			return nil, 0, err
+		}
+		out[i].Verification = verification
 	}
 	if out == nil {
 		out = []Remediation{}

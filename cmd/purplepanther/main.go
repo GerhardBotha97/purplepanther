@@ -17,9 +17,11 @@ import (
 	"github.com/purplepanther/purplepanther/internal/config"
 	"github.com/purplepanther/purplepanther/internal/github"
 	"github.com/purplepanther/purplepanther/internal/notify"
+	"github.com/purplepanther/purplepanther/internal/runner"
 	"github.com/purplepanther/purplepanther/internal/scanner/betterleaks"
 	"github.com/purplepanther/purplepanther/internal/secret"
 	"github.com/purplepanther/purplepanther/internal/store"
+	"github.com/purplepanther/purplepanther/internal/verify"
 	"github.com/purplepanther/purplepanther/internal/version"
 	"github.com/purplepanther/purplepanther/internal/worker"
 )
@@ -48,6 +50,8 @@ func run(log *slog.Logger) error {
 		return serve(cfg, log)
 	case "worker":
 		return runWorker(cfg, log)
+	case "runner":
+		return runRunner(cfg, log)
 	case "migrate":
 		return runMigrate(cfg)
 	case "eval-ai-sast":
@@ -185,6 +189,12 @@ func runWorker(cfg config.Config, log *slog.Logger) error {
 			SMTPTo:     cfg.SMTPTo,
 		}),
 	}
+	if cfg.RunnerURL != "" {
+		if cfg.RunnerToken == "" {
+			log.Warn("verification runner URL is configured without PURPLEPANTHER_RUNNER_TOKEN")
+		}
+		opts.Verifier = verify.NewClient(cfg.RunnerURL, cfg.RunnerToken, 10*time.Minute)
+	}
 	if cfg.AIEnabled() {
 		provider, err := aisast.NewProvider(cfg.AIProvider, cfg.AIBaseURL, cfg.AIAPIKey, cfg.AIModel, cfg.AITimeout)
 		if err != nil {
@@ -196,6 +206,53 @@ func runWorker(cfg config.Config, log *slog.Logger) error {
 		opts.AI = analyzer
 	}
 	return worker.Run(ctx, cfg, st, log, opts)
+}
+
+func runRunner(cfg config.Config, log *slog.Logger) error {
+	if cfg.RunnerToken == "" {
+		return errors.New("PURPLEPANTHER_RUNNER_TOKEN is required to start the verification runner")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	r := runner.New(runner.Options{
+		Token:  cfg.RunnerToken,
+		Logger: log,
+		Images: map[string]string{
+			"python": cfg.RunnerImagePython,
+			"node":   cfg.RunnerImageNode,
+			"go":     cfg.RunnerImageGo,
+			"rust":   cfg.RunnerImageRust,
+		},
+		CommandTimeout: cfg.RunnerCommandTimeout,
+		Concurrency:    cfg.RunnerConcurrency,
+	})
+	srv := &http.Server{
+		Addr:              cfg.RunnerAddr,
+		Handler:           r.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Minute,
+		WriteTimeout:      10 * time.Minute,
+		IdleTimeout:       2 * time.Minute,
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		log.Info("verification runner listening", "addr", cfg.RunnerAddr)
+		errCh <- srv.ListenAndServe()
+	}()
+	select {
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			return fmt.Errorf("shutdown runner: %w", err)
+		}
+		return nil
+	case err := <-errCh:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	}
 }
 
 func loadSecretBox(cfg config.Config) (*secret.Box, error) {
@@ -235,6 +292,7 @@ func usage() {
 Usage:
   purplepanther serve            Run the API and console
   purplepanther worker           Run the PostgreSQL job worker
+  purplepanther runner           Run the self-hosted verification runner
   purplepanther migrate          Apply embedded migrations
   purplepanther eval-ai-sast     Run the AI SAST evaluation corpus
   purplepanther version          Print the version

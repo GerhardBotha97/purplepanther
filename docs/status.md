@@ -47,6 +47,12 @@ working slice and the remaining gaps; it is not a production-readiness claim.
   closed, and merged state updates from webhooks; a console **PRs** tab lists
   open reviewed PRs with severity counts, remediation status, and direct links
   to the PR and review comment.
+- Self-hosted **verification runner** service (`purplepanther runner`): the
+  worker no longer has Docker socket access and sends baseline/candidate
+  workspaces to the runner, which launches ephemeral non-root, read-only
+  toolchain containers for operator-configured tests. Successful verification
+  is required before a Fix now remediation opens its fix pull request, and
+  results are recorded on the remediation, fix PR body, and console.
 - Remediation job that opens a fix pull request against the PR head branch for
   deterministic fixes (fixed dependency versions in npm lockfiles/exact pins,
   pinned requirements.txt, go.mod/go.sum, Cargo.lock, and detected secret line
@@ -142,7 +148,14 @@ working slice and the remaining gaps; it is not a production-readiness claim.
 - Check run publication is direct rather than durable through the outbox.
 - AI SAST is advisory and has no live-model release evaluation yet.
 - The worker currently runs Betterleaks as a local process; the scanner sandbox
-  container is the next isolation step.
+  container is the next isolation step. The verification runner service
+  currently mounts the Docker socket directly; production should run it on a
+  dedicated host or with a restricted/rootless daemon and pin runner images by
+  digest.
+- Verification currently gates Fix now remediation candidates; running tests
+  as a standalone check on arbitrary engineer PRs is a follow-up. Projects that
+  need dependency installation require either pre-populated caches or the
+  explicit per-project `network` opt-in.
 - AI SAST has a read-only tool loop and independent verification pass, but no
   live-model evaluation has been run against the release corpus yet.
 - Model API keys are encrypted at rest, but key rotation and re-encryption

@@ -121,8 +121,9 @@ services:
       PURPLEPANTHER_GITHUB_CHECK_NAME: ${PURPLEPANTHER_GITHUB_CHECK_NAME:-PurplePanther Security}
       PURPLEPANTHER_GITHUB_AI_CHECK_NAME: ${PURPLEPANTHER_GITHUB_AI_CHECK_NAME:-PurplePanther AI SAST}
       PURPLEPANTHER_PUBLIC_URL: ${PURPLEPANTHER_PUBLIC_URL:-http://localhost:8080}
+      PURPLEPANTHER_RUNNER_URL: ${PURPLEPANTHER_RUNNER_URL:-http://runner:8090}
+      PURPLEPANTHER_RUNNER_TOKEN: ${PURPLEPANTHER_RUNNER_TOKEN:-}
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
       - ./.purplepanther/workspaces:/var/lib/purplepanther/workspaces
       - ./demo:/demo:ro
       - ./secrets:/run/secrets:ro
@@ -134,6 +135,24 @@ services:
         condition: service_completed_successfully
       postgres:
         condition: service_healthy
+    restart: unless-stopped
+
+  runner:
+    build:
+      context: .
+      target: runner
+    command: ["runner"]
+    environment:
+      PURPLEPANTHER_RUNNER_ADDR: ":8090"
+      PURPLEPANTHER_RUNNER_TOKEN: ${PURPLEPANTHER_RUNNER_TOKEN:-}
+      PURPLEPANTHER_RUNNER_IMAGE_PYTHON: ${PURPLEPANTHER_RUNNER_IMAGE_PYTHON:-python:3-alpine}
+      PURPLEPANTHER_RUNNER_IMAGE_NODE: ${PURPLEPANTHER_RUNNER_IMAGE_NODE:-node:24-bookworm-slim}
+      PURPLEPANTHER_RUNNER_IMAGE_GO: ${PURPLEPANTHER_RUNNER_IMAGE_GO:-golang:1.27-alpine}
+      PURPLEPANTHER_RUNNER_IMAGE_RUST: ${PURPLEPANTHER_RUNNER_IMAGE_RUST:-rust:1-alpine}
+      PURPLEPANTHER_RUNNER_COMMAND_TIMEOUT: ${PURPLEPANTHER_RUNNER_COMMAND_TIMEOUT:-2m}
+      PURPLEPANTHER_RUNNER_CONCURRENCY: ${PURPLEPANTHER_RUNNER_CONCURRENCY:-1}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
     restart: unless-stopped
 
   proxy:

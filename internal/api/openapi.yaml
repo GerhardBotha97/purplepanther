@@ -739,6 +739,42 @@ paths:
           schema: { type: string, format: uuid }
       responses:
         '200': { description: Pull requests with latest review comment metadata and severity counts }
+  /api/v1/repositories/{id}/verification:
+    get:
+      tags: [remediations]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Repository verification runner configuration }
+        '404': { description: Not found or out of scope }
+    put:
+      tags: [remediations]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled: { type: boolean }
+                projects:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      path: { type: string }
+                      runner: { type: string, enum: [python, node, go, rust] }
+                      commands:
+                        type: array
+                        items: { type: string }
+                      network: { type: boolean }
+      responses:
+        '200': { description: Verification runner configuration saved }
+        '400': { description: Invalid project path, runner, or commands }
+        '403': { description: Admin role required }
   /api/v1/remediations:
     get:
       tags: [remediations]

@@ -62,6 +62,16 @@ type Config struct {
 
 	RetentionDays      int
 	AuditRetentionDays int
+
+	RunnerAddr           string
+	RunnerToken          string
+	RunnerURL            string
+	RunnerImagePython    string
+	RunnerImageNode      string
+	RunnerImageGo        string
+	RunnerImageRust      string
+	RunnerCommandTimeout time.Duration
+	RunnerConcurrency    int
 }
 
 // Load reads configuration from the environment and applies local-development
@@ -106,6 +116,13 @@ func Load() (Config, error) {
 		SMTPPassword:        env("PURPLEPANTHER_SMTP_PASSWORD", ""),
 		SMTPFrom:            env("PURPLEPANTHER_SMTP_FROM", ""),
 		SMTPTo:              env("PURPLEPANTHER_SMTP_TO", ""),
+		RunnerAddr:          env("PURPLEPANTHER_RUNNER_ADDR", ":8090"),
+		RunnerToken:         env("PURPLEPANTHER_RUNNER_TOKEN", ""),
+		RunnerURL:           env("PURPLEPANTHER_RUNNER_URL", ""),
+		RunnerImagePython:   env("PURPLEPANTHER_RUNNER_IMAGE_PYTHON", "python:3-alpine"),
+		RunnerImageNode:     env("PURPLEPANTHER_RUNNER_IMAGE_NODE", "node:24-bookworm-slim"),
+		RunnerImageGo:       env("PURPLEPANTHER_RUNNER_IMAGE_GO", "golang:1.27-alpine"),
+		RunnerImageRust:     env("PURPLEPANTHER_RUNNER_IMAGE_RUST", "rust:1-alpine"),
 	}
 
 	var err error
@@ -116,6 +133,12 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	if cfg.AITimeout, err = envDuration("PURPLEPANTHER_AI_TIMEOUT", 2*time.Minute); err != nil {
+		return Config{}, err
+	}
+	if cfg.RunnerCommandTimeout, err = envDuration("PURPLEPANTHER_RUNNER_COMMAND_TIMEOUT", 2*time.Minute); err != nil {
+		return Config{}, err
+	}
+	if cfg.RunnerConcurrency, err = envInt("PURPLEPANTHER_RUNNER_CONCURRENCY", 1); err != nil {
 		return Config{}, err
 	}
 	if cfg.AICostInputPer1M, err = envFloat("PURPLEPANTHER_AI_COST_INPUT_PER_1M", 0); err != nil {

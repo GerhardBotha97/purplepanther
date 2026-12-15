@@ -27,6 +27,7 @@ import (
 	"github.com/purplepanther/purplepanther/internal/scanner"
 	"github.com/purplepanther/purplepanther/internal/secret"
 	"github.com/purplepanther/purplepanther/internal/store"
+	"github.com/purplepanther/purplepanther/internal/verify"
 )
 
 // Options carries the worker's external integrations.
@@ -43,6 +44,7 @@ type Options struct {
 	Enforce           bool
 	Notifier          *notify.Notifier
 	SecretBox         *secret.Box
+	Verifier          *verify.Client
 }
 
 type worker struct {
