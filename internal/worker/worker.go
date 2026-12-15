@@ -96,6 +96,8 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Logg
 	defer retention.Stop()
 	graphBackfill := time.NewTicker(15 * time.Second)
 	defer graphBackfill.Stop()
+	outboxPoll := time.NewTicker(2 * time.Second)
+	defer outboxPoll.Stop()
 
 	log.Info("worker started", "worker_id", id)
 	if w.opts.GitHub != nil {
@@ -111,6 +113,8 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Logg
 			if w.opts.GitHub != nil {
 				w.enqueueMissingRepositoryGraphs(ctx, log)
 			}
+		case <-outboxPoll.C:
+			w.drainOutbox(ctx, log)
 		case <-retention.C:
 			stats, err := st.RunRetention(ctx, cfg.RetentionDays, cfg.AuditRetentionDays)
 			if err != nil {

@@ -69,21 +69,6 @@ func (w *worker) publishPRComment(ctx context.Context, log *slog.Logger, payload
 	}
 	data := commentDataFromScan(payload, findings, remediation, actionURL, copyFixURL, consoleURL)
 	body := remediate.RenderComment(data)
-	comment, err := w.opts.GitHub.UpsertIssueComment(ctx, payload.Owner, payload.Repo, payload.Number, token, remediate.PRCommentMarker, body)
-	if err != nil {
-		log.Error("publish pull request comment failed", "error", err)
-		_ = w.st.RecordAuditEvent(ctx, payload.OrganizationID, "worker", "pr_comment.failed", payload.RepositoryID, map[string]any{
-			"pull_request_number": payload.Number,
-			"head_revision":       payload.HeadSHA,
-			"error":               err.Error(),
-		})
-		return
-	}
-	if remediation.ID != "" {
-		if err := w.st.UpdateRemediationComment(ctx, remediation.ID, comment.ID, comment.HTMLURL, body); err != nil {
-			log.Warn("record remediation comment failed", "error", err)
-		}
-	}
 
 	title := payload.Title
 	htmlURL := payload.HTMLURL
@@ -122,41 +107,24 @@ func (w *worker) publishPRComment(ctx context.Context, log *slog.Logger, payload
 		state = "open"
 	}
 	critical, high, medium, low, informational, highest := summarizePullRequestFindings(findings)
-	if err := w.st.UpsertPullRequestReview(ctx, store.PullRequestReviewRecord{
-		OrganizationID:     payload.OrganizationID,
-		RepositoryID:       payload.RepositoryID,
-		Number:             payload.Number,
-		Title:              title,
-		HTMLURL:            htmlURL,
-		Author:             author,
-		HeadRef:            payload.HeadRef,
-		BaseRef:            payload.BaseRef,
-		HeadRevision:       payload.HeadSHA,
-		State:              state,
-		Draft:              draft,
-		CommentID:          comment.ID,
-		CommentURL:         comment.HTMLURL,
-		CommentBody:        body,
-		ScanRunID:          scanRunID,
-		RemediationID:      remediation.ID,
-		FindingsCount:      len(findings),
-		CriticalCount:      critical,
-		HighCount:          high,
-		MediumCount:        medium,
-		LowCount:           low,
-		InformationalCount: informational,
-		HighestSeverity:    highest,
-		Actionable:         actionable,
-	}); err != nil {
-		log.Warn("record pull request review failed", "error", err)
+	_, err = w.st.EnqueueOutbox(ctx, payload.OrganizationID, "github.pr_comment", prCommentOutboxPayload{
+		OrganizationID: payload.OrganizationID, RepositoryID: payload.RepositoryID,
+		Owner: payload.Owner, Repo: payload.Repo, InstallationID: payload.InstallationID,
+		Number: payload.Number, HeadSHA: payload.HeadSHA, Marker: remediate.PRCommentMarker, Body: body,
+		RemediationID: remediation.ID, ScanRunID: scanRunID, Title: title, HTMLURL: htmlURL, Author: author,
+		HeadRef: payload.HeadRef, BaseRef: payload.BaseRef, State: state, Draft: draft, Actionable: actionable,
+		FindingsCount: len(findings), CriticalCount: critical, HighCount: high, MediumCount: medium,
+		LowCount: low, InformationalCount: informational, HighestSeverity: highest,
+	})
+	if err != nil {
+		log.Error("enqueue pull request comment failed", "error", err)
+		_ = w.st.RecordAuditEvent(ctx, payload.OrganizationID, "worker", "pr_comment.failed", payload.RepositoryID, map[string]any{
+			"pull_request_number": payload.Number, "head_revision": payload.HeadSHA, "error": err.Error(),
+		})
+		return
 	}
-
-	_ = w.st.RecordAuditEvent(ctx, payload.OrganizationID, "worker", "pr_comment.published", payload.RepositoryID, map[string]any{
-		"pull_request_number": payload.Number,
-		"head_revision":       payload.HeadSHA,
-		"findings_count":      len(findings),
-		"comment_url":         comment.HTMLURL,
-		"remediation_id":      remediation.ID,
+	_ = w.st.RecordAuditEvent(ctx, payload.OrganizationID, "worker", "pr_comment.queued", payload.RepositoryID, map[string]any{
+		"pull_request_number": payload.Number, "head_revision": payload.HeadSHA, "findings_count": len(findings),
 	})
 }
 
