@@ -89,6 +89,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/audit-events/export", s.requireRole(auth.RoleAdmin, s.exportAuditEvents))
 	mux.HandleFunc("POST /api/v1/maintenance/retention", s.requireRole(auth.RoleAdmin, s.runRetention))
 	mux.HandleFunc("GET /api/v1/settings", s.requireRole(auth.RoleViewer, s.settings))
+	mux.HandleFunc("PUT /api/v1/settings/pr-blocking", s.requireRole(auth.RoleAdmin, s.updateBlockingPolicy))
 	mux.HandleFunc("GET /api/v1/review-guidance", s.requireRole(auth.RoleViewer, s.reviewGuidance))
 	mux.HandleFunc("PUT /api/v1/review-guidance", s.requireRole(auth.RoleMaintainer, s.updateReviewGuidance))
 	mux.HandleFunc("GET /api/v1/model-settings", s.requireRole(auth.RoleAdmin, s.modelSettings))
@@ -1049,8 +1050,14 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		aiModel = s.cfg.AIModel
 		aiProvider = aisast.NormalizeProvider(s.cfg.AIProvider)
 	}
+	blockPolicy := store.BlockingPolicy{BlockSeverity: "off"}
 	if s.store != nil {
 		if orgID, err := s.store.DefaultOrganizationID(ctx); err == nil {
+			if policy, policyErr := s.store.GetBlockingPolicy(ctx, orgID); policyErr == nil {
+				blockPolicy = policy
+			} else {
+				s.log.Warn("load blocking policy failed", "error", policyErr)
+			}
 			if modelSettings, err := s.store.GetModelSettings(ctx, orgID); err == nil && modelSettings.Enabled && modelSettings.BaseURL != "" && modelSettings.Model != "" {
 				aiConfigured = true
 				aiSource = "organization"
@@ -1065,6 +1072,8 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		"oidc_configured":          false,
 		"github_configured":        s.github != nil,
 		"enforcement":              s.cfg.Enforce,
+		"block_severity":           blockPolicy.BlockSeverity,
+		"block_ai_sast":            blockPolicy.BlockAiSast,
 		"ai_configured":            aiConfigured,
 		"ai_source":                aiSource,
 		"ai_model":                 aiModel,

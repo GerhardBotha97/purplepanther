@@ -206,14 +206,17 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 	if err != nil {
 		return err
 	}
-	enforce := w.opts.Enforce
-	severityThreshold := "high"
-	if settings, settingsErr := w.st.GetRepositorySettings(ctx, payload.RepositoryID); settingsErr == nil {
-		enforce = enforce || settings.Enforcement
-		if settings.SeverityThreshold != "" {
-			severityThreshold = settings.SeverityThreshold
-		}
+	blockPolicy, policyErr := w.st.GetBlockingPolicy(ctx, payload.OrganizationID)
+	if policyErr != nil {
+		log.Warn("load organization blocking policy failed", "error", policyErr)
 	}
+	repoSettings := store.RepositorySettings{}
+	if settings, settingsErr := w.st.GetRepositorySettings(ctx, payload.RepositoryID); settingsErr == nil {
+		repoSettings = settings
+	} else {
+		log.Warn("load repository settings failed", "error", settingsErr)
+	}
+	enforce, severityThreshold, blockAISast := resolveBlockingPolicy(w.opts.Enforce, blockPolicy, repoSettings)
 	scanStatus := "succeeded"
 	scanOutcome := "clean"
 	var scanErr string
@@ -366,7 +369,7 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 	}
 	if enforce {
 		secretConclusion = securityCheckConclusion(secretConclusion, coverageComplete, maxSeverityFound, severityThreshold, secretResult.Outcome)
-		secretSummary += fmt.Sprintf(" Enforcement mode at %s severity or above; this check can block merges.", severityThreshold)
+		secretSummary += fmt.Sprintf(" Blocking policy active at %s severity or above; require this check in GitHub branch protection or a ruleset to block merges.", severityThreshold)
 	} else {
 		secretSummary += " Advisory mode; this check does not block merges."
 	}
@@ -376,7 +379,27 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 	}
 
 	aiFindingCount := 0
-	if aiRuntime := w.aiRuntime(ctx, payload.OrganizationID); aiRuntime != nil {
+	aiExternalID := fmt.Sprintf("purplepanther:pr:%s:%d:%s:ai-sast", payload.Owner+"/"+payload.Repo, payload.Number, payload.HeadSHA)
+	aiRuntime := w.aiRuntime(ctx, payload.OrganizationID)
+	if aiRuntime == nil && blockAISast {
+		aiCheckID, checkErr := w.opts.GitHub.EnsureCheckRun(ctx, payload.Owner, payload.Repo, token, github.CheckRunRequest{
+			Name:       w.opts.AICheckName,
+			HeadSHA:    payload.HeadSHA,
+			DetailsURL: detailsURL,
+			ExternalID: aiExternalID,
+			Status:     "in_progress",
+			StartedAt:  time.Now().UTC().Format(time.RFC3339),
+			Output: &github.CheckOutput{
+				Title:   "PurplePanther AI SAST",
+				Summary: "Checking AI SAST policy...",
+			},
+		})
+		if checkErr != nil {
+			log.Error("ensure AI check failed", "error", checkErr)
+		} else {
+			_ = w.finishAICheck(ctx, log, payload, token, aiCheckID, "failure", "AI SAST unavailable", "AI SAST blocking is enabled, but no model is configured.", nil)
+		}
+	} else if aiRuntime != nil {
 		guidance, guidanceErr := w.st.EffectiveReviewGuidance(ctx, payload.OrganizationID, payload.RepositoryID)
 		if guidanceErr != nil {
 			log.Warn("load review guidance failed", "error", guidanceErr)
@@ -403,7 +426,6 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 			}
 			_ = w.st.FinishAIRun(ctx, aiRunID, status, message, aiResult.InputTokens, aiResult.OutputTokens, w.aiCost(aiResult.InputTokens, aiResult.OutputTokens))
 		}
-		aiExternalID := fmt.Sprintf("purplepanther:pr:%s:%d:%s:ai-sast", payload.Owner+"/"+payload.Repo, payload.Number, payload.HeadSHA)
 		aiCheckID, checkErr := w.opts.GitHub.EnsureCheckRun(ctx, payload.Owner, payload.Repo, token, github.CheckRunRequest{
 			Name:       w.opts.AICheckName,
 			HeadSHA:    payload.HeadSHA,
@@ -420,9 +442,15 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 			log.Error("ensure AI check failed", "error", checkErr)
 		} else {
 			if aiErr != nil {
-				_ = w.finishAICheck(ctx, log, payload, token, aiCheckID, "neutral", "AI SAST unavailable", aiErr.Error(), nil)
+				if blockAISast {
+					_ = w.finishAICheck(ctx, log, payload, token, aiCheckID, "failure", "AI SAST unavailable", "AI SAST blocking is enabled, but analysis was unavailable: "+aiErr.Error(), nil)
+				} else {
+					_ = w.finishAICheck(ctx, log, payload, token, aiCheckID, "neutral", "AI SAST unavailable", aiErr.Error(), nil)
+				}
 			} else {
+				aiMaxSeverity := ""
 				for _, finding := range aiResult.Findings {
+					aiMaxSeverity = higherSeverity(aiMaxSeverity, finding.Severity)
 					evidence, _ := json.Marshal(map[string]any{
 						"evidence_digest": digest(finding.Evidence),
 						"exploitability":  finding.Exploitability,
@@ -448,13 +476,10 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 					}
 					aiFindingCount++
 				}
-				aiConclusion := "success"
-				aiSummary := "No AI SAST findings on this revision."
 				if aiFindingCount > 0 {
-					aiConclusion = "neutral"
-					aiSummary = fmt.Sprintf("%d AI SAST findings on this revision. Advisory mode; verify evidence before action.", aiFindingCount)
 					scanOutcome = "findings"
 				}
+				aiConclusion, aiSummary := aiCheckOutcome(aiFindingCount, aiMaxSeverity, severityThreshold, blockAISast)
 				_ = w.finishAICheck(ctx, log, payload, token, aiCheckID, aiConclusion, "PurplePanther AI SAST", aiSummary, aiAnnotations(aiResult.Findings))
 			}
 		}
@@ -1219,6 +1244,55 @@ func severityRank(value string) int {
 	default:
 		return 0
 	}
+}
+
+// resolveBlockingPolicy merges deployment, organization, and per-repository
+// blocking settings. The organization policy applies by default; an enabled
+// repository override replaces its threshold. AI SAST blocking is opt-in via
+// the organization policy and uses the effective threshold.
+func resolveBlockingPolicy(deploymentEnforce bool, policy store.BlockingPolicy, repo store.RepositorySettings) (bool, string, bool) {
+	orgThreshold := strings.ToLower(strings.TrimSpace(policy.BlockSeverity))
+	orgActive := orgThreshold == "critical" || orgThreshold == "high" || orgThreshold == "medium" || orgThreshold == "low"
+	enforce := deploymentEnforce
+	threshold := "high"
+	if orgActive {
+		enforce = true
+		threshold = orgThreshold
+	}
+	if repo.Enforcement {
+		enforce = true
+		if repoThreshold := strings.ToLower(strings.TrimSpace(repo.SeverityThreshold)); repoThreshold != "" {
+			threshold = repoThreshold
+		}
+	} else if !orgActive {
+		if repoThreshold := strings.ToLower(strings.TrimSpace(repo.SeverityThreshold)); repoThreshold != "" {
+			threshold = repoThreshold
+		}
+	}
+	switch threshold {
+	case "critical", "high", "medium", "low":
+	default:
+		threshold = "high"
+	}
+	return enforce, threshold, policy.BlockAiSast && enforce
+}
+
+// aiCheckOutcome applies the separate AI SAST check conclusion. Without the
+// explicit blocking opt-in, AI SAST remains advisory regardless of severities.
+func aiCheckOutcome(findingCount int, maxSeverity, threshold string, blocking bool) (string, string) {
+	if findingCount == 0 {
+		if blocking {
+			return "success", fmt.Sprintf("No AI SAST findings on this revision. Blocking policy active at %s severity or above.", threshold)
+		}
+		return "success", "No AI SAST findings on this revision."
+	}
+	if !blocking {
+		return "neutral", fmt.Sprintf("%d AI SAST findings on this revision. Advisory mode; verify evidence before action.", findingCount)
+	}
+	if severityRank(maxSeverity) >= severityRank(threshold) {
+		return "failure", fmt.Sprintf("%d AI SAST findings at or above %s severity on this revision. Blocking policy active; require this check in GitHub branch protection or a ruleset to block merges.", findingCount, threshold)
+	}
+	return "success", fmt.Sprintf("%d AI SAST findings on this revision; below the blocking threshold (%s).", findingCount, threshold)
 }
 
 // securityCheckConclusion applies the deterministic enforcement decision. A

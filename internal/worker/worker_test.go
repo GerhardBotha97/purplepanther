@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/purplepanther/purplepanther/internal/sca"
@@ -62,6 +63,52 @@ func TestInventoryCoverageComplete(t *testing.T) {
 	}
 	if inventoryCoverageComplete(sca.Inventory{Limitations: []string{"flask>=3 is unpinned"}}) {
 		t.Fatal("reported parser limitations must be incomplete")
+	}
+}
+
+func TestResolveBlockingPolicy(t *testing.T) {
+	cases := []struct {
+		name          string
+		deployment    bool
+		policy        store.BlockingPolicy
+		repo          store.RepositorySettings
+		wantEnforce   bool
+		wantThreshold string
+		wantBlockAI   bool
+	}{
+		{name: "default advisory", policy: store.BlockingPolicy{BlockSeverity: "off"}, wantEnforce: false, wantThreshold: "high"},
+		{name: "org high", policy: store.BlockingPolicy{BlockSeverity: "high"}, wantEnforce: true, wantThreshold: "high"},
+		{name: "org critical with AI", policy: store.BlockingPolicy{BlockSeverity: "critical", BlockAiSast: true}, wantEnforce: true, wantThreshold: "critical", wantBlockAI: true},
+		{name: "repo override", policy: store.BlockingPolicy{BlockSeverity: "high"}, repo: store.RepositorySettings{Enforcement: true, SeverityThreshold: "low"}, wantEnforce: true, wantThreshold: "low"},
+		{name: "deployment override", deployment: true, policy: store.BlockingPolicy{BlockSeverity: "off"}, wantEnforce: true, wantThreshold: "high"},
+		{name: "AI checkbox ignored when advisory", policy: store.BlockingPolicy{BlockSeverity: "off", BlockAiSast: true}, wantEnforce: false, wantThreshold: "high"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			enforce, threshold, blockAI := resolveBlockingPolicy(tc.deployment, tc.policy, tc.repo)
+			if enforce != tc.wantEnforce || threshold != tc.wantThreshold || blockAI != tc.wantBlockAI {
+				t.Fatalf("resolveBlockingPolicy() = (%v, %q, %v), want (%v, %q, %v)", enforce, threshold, blockAI, tc.wantEnforce, tc.wantThreshold, tc.wantBlockAI)
+			}
+		})
+	}
+}
+
+func TestAICheckOutcome(t *testing.T) {
+	conclusion, summary := aiCheckOutcome(2, "high", "high", false)
+	if conclusion != "neutral" || !strings.Contains(summary, "Advisory") {
+		t.Fatalf("advisory outcome unexpected: %q %q", conclusion, summary)
+	}
+	conclusion, summary = aiCheckOutcome(2, "high", "high", true)
+	if conclusion != "failure" || !strings.Contains(summary, "Blocking policy") {
+		t.Fatalf("blocking outcome unexpected: %q %q", conclusion, summary)
+	}
+	conclusion, _ = aiCheckOutcome(2, "medium", "high", true)
+	if conclusion != "success" {
+		t.Fatalf("below-threshold outcome should pass, got %q", conclusion)
+	}
+	conclusion, _ = aiCheckOutcome(0, "", "high", true)
+	if conclusion != "success" {
+		t.Fatalf("no findings should pass, got %q", conclusion)
 	}
 }
 

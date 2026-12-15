@@ -359,6 +359,35 @@ paths:
         '400': { description: Validation error }
         '403': { description: Admin role required for organization guidance }
         '404': { description: Repository not found or out of scope }
+  /api/v1/settings/pr-blocking:
+    put:
+      tags: [operations]
+      description: Admin-only. Sets the organization-wide PR blocking threshold and whether AI SAST findings participate.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                block_severity: { type: string, enum: [off, critical, high, medium, low] }
+                block_ai_sast: { type: boolean }
+      responses:
+        '200':
+          description: PR blocking policy saved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  block_severity: { type: string }
+                  block_ai_sast: { type: boolean }
+                  updated_by: { type: string }
+                  updated_at: { type: string, format: date-time }
+        '400': { description: Invalid policy }
+        '403': { description: Admin role required }
   /api/v1/model-settings:
     get:
       tags: [operations]

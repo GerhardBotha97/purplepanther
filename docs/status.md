@@ -49,8 +49,13 @@ working slice and the remaining gaps; it is not a production-readiness claim.
   SBOM generation, SBOM storage and download.
 - Demo scan path: `POST /api/v1/dev/demo-scan` populates findings, inventory,
   SBOMs, licenses, and a clearly marked mock AI finding for a local walkthrough.
-- Advisory/enforcement switch for deterministic PR checks
-  (`PURPLEPANTHER_ENFORCE`).
+- Advisory/enforcement switches for deterministic PR checks
+  (`PURPLEPANTHER_ENFORCE` and per-repository overrides), plus an
+  organization-wide **PR blocking policy** in console Settings with
+  Off/Critical/High/Medium/Low thresholds and explicit opt-in AI SAST
+  blocking. The `PurplePanther Security` and opted-in `PurplePanther AI SAST`
+  checks fail at or above the configured threshold when the corresponding
+  GitHub check is required by branch protection or a repository ruleset.
 - Full-scan finding reconciliation marks unobserved deterministic findings
   remediated while preserving manual risk decisions.
 - API bearer-token authentication with admin, maintainer, and viewer roles,
@@ -66,8 +71,9 @@ working slice and the remaining gaps; it is not a production-readiness claim.
 - Self-service password change and session listing/revocation.
 - AI SAST read-only tool loop, independent verification pass, token usage, and
   cost records.
-- Repository detail and policy editor, per-repository enforcement, and bulk
-  finding triage.
+- Repository detail and policy editor, per-repository blocking-threshold
+  overrides, organization PR blocking policy settings, and bulk finding
+  triage.
 - Operator severity adjustment with a required reason, preserved detector
   severity, rescan persistence, and audit records.
 - Ecosystem-agnostic adapter registry with support levels, polyglot repository

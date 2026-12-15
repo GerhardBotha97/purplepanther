@@ -306,6 +306,8 @@ type AppSettings = {
   oidc_configured: boolean;
   github_configured?: boolean;
   enforcement: boolean;
+  block_severity: string;
+  block_ai_sast: boolean;
   ai_configured: boolean;
   ai_source?: "none" | "environment" | "organization";
   ai_model?: string;
@@ -1642,7 +1644,7 @@ function RepositoryDetailPage({
       </section>
 
       <section className="panel">
-        <PanelHeading title="Repository policy" subtitle="Deployment restrictions override organization policy, then permitted repository overrides." />
+        <PanelHeading title="Repository policy" subtitle="Organization PR blocking policy applies by default. Enable the override below to use a different threshold for this repository." />
         {error ? <div className="alert"><AlertTriangle size={16} /> {error}</div> : null}
         {settings ? (
           <>
@@ -1654,10 +1656,10 @@ function RepositoryDetailPage({
                   disabled={!canAdmin}
                   onChange={(event) => setSettings({ ...settings, enforcement: event.target.checked })}
                 />
-                Enforce deterministic checks
+                Override organization blocking threshold for this repository
               </label>
               <label>
-                Minimum blocking severity
+                Repository blocking threshold
                 <select
                   value={settings.severity_threshold}
                   disabled={!canAdmin}
@@ -1679,6 +1681,7 @@ function RepositoryDetailPage({
                 />
               </label>
             </div>
+            <p className="subtle">When the override is off, this repository inherits the organization blocking policy configured in Settings.</p>
             {canAdmin ? (
               <div className="form-actions">
                 <button className="button" onClick={() => void saveSettings()} disabled={saving}>
@@ -3381,6 +3384,21 @@ function providerCredentialFamily(provider: string): string {
   return provider === "opencode" || provider === "opencode-go" ? "opencode" : provider;
 }
 
+function blockingPolicyLabel(value?: string): string {
+  switch (value) {
+    case "critical":
+      return "Critical";
+    case "high":
+      return "High and critical";
+    case "medium":
+      return "Medium and above";
+    case "low":
+      return "Low and above";
+    default:
+      return "Advisory only";
+  }
+}
+
 function SettingsPage({
   settings,
   principal,
@@ -3405,6 +3423,10 @@ function SettingsPage({
   const [loadingModels, setLoadingModels] = useState(false);
   const [modelStatus, setModelStatus] = useState("");
   const [modelStatusError, setModelStatusError] = useState(false);
+  const [blockSeverity, setBlockSeverity] = useState("off");
+  const [blockAiSast, setBlockAiSast] = useState(false);
+  const [savingBlocking, setSavingBlocking] = useState(false);
+  const [blockingError, setBlockingError] = useState("");
 
   const loadModel = useCallback(async () => {
     if (!canAdmin) return;
@@ -3422,6 +3444,12 @@ function SettingsPage({
   useEffect(() => {
     void loadModel();
   }, [loadModel]);
+
+  useEffect(() => {
+    if (!settings) return;
+    setBlockSeverity(settings.block_severity || "off");
+    setBlockAiSast(!!settings.block_ai_sast);
+  }, [settings]);
 
   const preset = PROVIDER_PRESETS.find((item) => item.id === model?.provider) ?? PROVIDER_PRESETS[0];
   const credentialsChanged = !!model
@@ -3487,6 +3515,23 @@ function SettingsPage({
       setModelError(cause instanceof Error ? cause.message : "Unable to save model settings");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const saveBlockingPolicy = async () => {
+    setSavingBlocking(true);
+    setBlockingError("");
+    try {
+      await api("/api/v1/settings/pr-blocking", {
+        method: "PUT",
+        body: JSON.stringify({ block_severity: blockSeverity, block_ai_sast: blockAiSast }),
+      });
+      notify("PR blocking policy saved");
+      onChanged();
+    } catch (cause) {
+      setBlockingError(cause instanceof Error ? cause.message : "Unable to save PR blocking policy");
+    } finally {
+      setSavingBlocking(false);
     }
   };
 
@@ -3693,9 +3738,56 @@ function SettingsPage({
       </section>
 
       <section className="panel">
-        <PanelHeading title="Enforcement and checks" subtitle="Deterministic checks can block; AI SAST remains advisory." />
+        <PanelHeading title="PR blocking policy" subtitle="Choose when PurplePanther checks fail and block pull request merges." />
+        {blockingError ? <div className="alert"><AlertTriangle size={16} /> {blockingError}</div> : null}
+        {canAdmin ? (
+          <>
+            <div className="form-grid">
+              <label>
+                Block pull requests when findings are at or above
+                <select value={blockSeverity} onChange={(event) => setBlockSeverity(event.target.value)}>
+                  <option value="off">Advisory only — never block</option>
+                  <option value="critical">Critical</option>
+                  <option value="high">High and critical</option>
+                  <option value="medium">Medium and above</option>
+                  <option value="low">Low and above</option>
+                </select>
+              </label>
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={blockAiSast}
+                  disabled={blockSeverity === "off"}
+                  onChange={(event) => setBlockAiSast(event.target.checked)}
+                />
+                Also block on AI SAST findings
+              </label>
+            </div>
+            <p className="subtle">
+              GitHub blocks merges only when the matching check is required in branch protection or a repository ruleset.
+              When AI SAST blocking is enabled, require both {settings?.check_name ?? "PurplePanther Security"} and{" "}
+              {settings?.ai_check_name ?? "PurplePanther AI SAST"}.
+            </p>
+            <div className="form-actions">
+              <button className="button" onClick={() => void saveBlockingPolicy()} disabled={savingBlocking}>
+                <CheckCircle2 size={15} />
+                {savingBlocking ? "Saving..." : "Save blocking policy"}
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="detail-grid">
+              <Detail label="Blocking policy" value={blockingPolicyLabel(blockSeverity)} />
+              <Detail label="AI SAST blocking" value={blockAiSast ? "Included" : "Advisory"} />
+            </div>
+            <div className="readonly-banner"><Eye size={15} /> Only administrators can change PR blocking policy.</div>
+          </>
+        )}
+      </section>
+      <section className="panel">
+        <PanelHeading title="Checks and integrations" subtitle="Check names, model provider, and notification configuration." />
         <div className="detail-grid">
-          <Detail label="Enforcement" value={settings?.enforcement ? "Enabled" : "Advisory"} />
           <Detail label="Security check" value={settings?.check_name ?? "PurplePanther Security"} />
           <Detail label="AI SAST check" value={settings?.ai_check_name ?? "PurplePanther AI SAST"} />
           <Detail label="Provider" value={settings?.ai_configured ? activeProvider : "Not configured"} />
@@ -3707,7 +3799,7 @@ function SettingsPage({
         <PanelHeading title="Boundaries" subtitle="Configuration is operator-controlled." />
         <div className="info-list">
           <div><Lock size={15} /><span>API tokens are hashed at rest and scoped to roles and repositories.</span></div>
-          <div><Bot size={15} /><span>AI SAST findings are advisory until an enforcement policy is explicitly enabled.</span></div>
+          <div><Bot size={15} /><span>AI SAST findings are advisory unless the PR blocking policy explicitly opts into AI SAST blocking.</span></div>
           <div><ShieldCheck size={15} /><span>GitHub webhooks are verified with HMAC before a job is enqueued.</span></div>
           <div><Eye size={15} /><span>Source snippets and raw secret values are not stored by default.</span></div>
         </div>
