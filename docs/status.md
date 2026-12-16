@@ -179,18 +179,19 @@ working slice and the remaining gaps; it is not a production-readiness claim.
 
 ## Next
 
-1. Baseline comparison, new/resolved attribution, and stale-run fencing.
-2. Durable check/comment publication through the outbox with reconciliation.
-3. Complete OSV database rollout validation at production scale (full
-   ecosystem archive sync/monitoring, additional ecosystems, and license
-   metadata enrichment).
-4. OIDC sign-in/session cookies, OIDC group mapping, repository membership
-   synchronization, and login rate-limit hardening.
-5. Live-model evaluation run against the versioned corpus, code graph, and
+1. PR baseline comparison and new/resolved attribution across scans.
+2. Complete OSV database rollout validation at production scale (first-run
+   ecosystem bootstrap, archive integrity validation/monitoring, additional
+   ecosystems, and license metadata enrichment).
+3. OIDC sign-in/session cookies, OIDC group mapping, repository membership
+   synchronization, and distributed login rate-limit hardening.
+4. Live-model evaluation run against the versioned corpus, code graph, and
    prompt-injection regression expansion.
-6. Operational validation: load tests, restore/rotation drills, internal
+5. Operational validation: load tests, restore/rotation drills, internal
    security review, and production host/rootless-Docker deployment of the
    separate verification/scanner runners.
+6. Bounded Git history secret scanning, scheduled scans, and standalone
+   verification checks on arbitrary engineer pull requests.
 
 ## Known limitations
 
@@ -204,17 +205,19 @@ working slice and the remaining gaps; it is not a production-readiness claim.
   until `PURPLEPANTHER_OSV_SCANNER_MODE=runner` and the OSV database volume are
   configured; full npm archives are large and should be monitored in
   production.
-- Ecosystem discovery covers the P0/P1 package managers and additional inputs,
-  but inventory extraction is implemented for npm, requirements.txt, Go Modules,
-  and Cargo. Deterministic fixed-version remediation exists for those adapters
-  (plus secret line removal), and AI SAST findings can receive model-generated
-  line edits when a model is configured. Build/test verification workers and
-  full Level 3–5 adapters are not implemented yet. License findings remain
-  manual remediation items, and AI-generated fixes are reviewed in a normal
-  pull request rather than silently committed to the source branch.
-- Baseline comparison and new/resolved attribution for PR scans are not
-  implemented yet.
-- Check run publication is direct rather than durable through the outbox.
+- Ecosystem discovery covers the P0/P1 package managers and additional inputs.
+  Inventory extraction is implemented for npm/yarn, Python (requirements,
+  Pipfile.lock, pyproject), Go Modules, Cargo, NuGet, Bundler, Composer, Maven
+  (pom.xml/gradle.lockfile), Swift, Pub, and Hex. Deterministic fixed-version
+  remediation exists for npm, requirements.txt, Go Modules, and Cargo (plus
+  secret line removal), and AI SAST findings can receive model-generated line
+  edits when a model is configured. Build/test verification workers and full
+  Level 3–5 adapters (including remediation for newer inventory ecosystems) are
+  not implemented yet. License findings remain manual remediation items, and
+  AI-generated fixes are reviewed in a normal pull request rather than silently
+  committed to the source branch.
+- PR baseline comparison and new/resolved attribution across scans are not
+  implemented yet (newer-revision stale-run fencing is present).
 - AI SAST is advisory and has no live-model release evaluation yet.
 - Production scanner and verification runners still mount a Docker socket
   (TLS/mTLS, digest enforcement, readiness, reaper, metrics, and
@@ -245,6 +248,10 @@ working slice and the remaining gaps; it is not a production-readiness claim.
   license metadata enrichment for those scanners remains limited.
 - License metadata is mostly declared or fixture-provided; license detection and
   SPDX expression edge cases need broader coverage.
-- Advisory synchronization and withdrawal replay are not implemented yet.
+- OSV querybatch advisory generations, withdrawal replay, and offline
+  OSV-Scanner database sync are implemented. Remaining OSV rollout work is
+  production-scale monitoring, first-run ecosystem bootstrap before initial
+  scans, archive integrity validation, and broader license metadata.
 - The application is licensed under MIT; third-party dependency and scanner
-  notices still need a release review before distribution.
+  notices still need a release review and full upstream license texts before
+  distribution.
