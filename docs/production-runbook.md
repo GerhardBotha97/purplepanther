@@ -39,16 +39,33 @@
   point the worker at an external runner with `PURPLEPANTHER_RUNNER_URL` and
   `PURPLEPANTHER_RUNNER_TOKEN`; set `PURPLEPANTHER_RUNNER_REQUIRE_DIGEST=true`
   for production.
+- **Scanner runner**: Compose runs `scanner-runner` (`RUNNER_ROLE=scan`) with
+  `PURPLEPANTHER_SCANNER_RUNNER_URL=http://scanner-runner:8090`; production can
+  point the worker at a dedicated scanner host with
+  `PURPLEPANTHER_SCANNER_RUNNER_URL` / `PURPLEPANTHER_SCANNER_RUNNER_TOKEN`.
+  Worker defaults to `PURPLEPANTHER_SECRETS_MODE=runner` and
+  `PURPLEPANTHER_SYFT_MODE=runner` in Compose; local development falls back to
+  `local` when no runner URL is configured.
 
-## Verification runner
+## Verification and scanner runners
 
-- Run the runner on a dedicated host or with a restricted/rootless Docker
+- Run each runner role on a dedicated host or with a restricted/rootless Docker
   daemon; it mounts the Docker socket and must not share a host with the public
-  control plane proxy.
+  control plane proxy. The production worker image contains no Docker CLI and
+  no scanner binaries and must never receive the Docker socket.
 - Set `PURPLEPANTHER_RUNNER_REQUIRE_DIGEST=true` in production and configure
-  `PURPLEPANTHER_RUNNER_IMAGE_*` as `image@sha256:<digest>` references.
+  `PURPLEPANTHER_RUNNER_IMAGE_*` and `PURPLEPANTHER_RUNNER_IMAGE_BETTERLEAKS` /
+  `PURPLEPANTHER_RUNNER_IMAGE_SYFT` as `image@sha256:<digest>` references.
+  Scanner image digests are built and signed by the release workflow matrix.
 - Verification containers run read-only, non-root, cap-drop ALL,
   no-new-privileges, and network-disabled unless a project explicitly opts in.
+- Scanner containers always run `--network none`, read-only rootfs, non-root,
+  cap-drop ALL, no-new-privileges, with the workspace delivered through a
+  read-only Docker volume (no host bind paths), tmpfs `/tmp`, PID/memory/CPU
+  limits, per-scanner timeout, and output byte caps. A copy helper populates
+  the volumes before start and all containers/volumes are removed on exit.
+- Worker runner outages fail scans for durable job-queue retry; Syft
+  timeout/error results mark supply-chain coverage incomplete.
 
 ## Incident response
 

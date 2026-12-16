@@ -112,6 +112,26 @@ func TestWriteWorkspaceTarRoundTrip(t *testing.T) {
 	}
 }
 
+func TestWriteWorkspaceTarBounded(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("0123456789"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "b.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var buf io.Writer = io.Discard
+	if err := WriteWorkspaceTarBounded(root, buf, "workspace", fetch.Limits{MaxFiles: 2, MaxBytes: 100}); err != nil {
+		t.Fatalf("within limits should pass: %v", err)
+	}
+	if err := WriteWorkspaceTarBounded(root, io.Discard, "workspace", fetch.Limits{MaxFiles: 1, MaxBytes: 100}); err == nil {
+		t.Fatal("file limit should fail")
+	}
+	if err := WriteWorkspaceTarBounded(root, io.Discard, "workspace", fetch.Limits{MaxFiles: 10, MaxBytes: 5}); err == nil {
+		t.Fatal("byte limit should fail")
+	}
+}
+
 func TestClientVerifyMultipart(t *testing.T) {
 	root := t.TempDir()
 	baseline := filepath.Join(root, "baseline")

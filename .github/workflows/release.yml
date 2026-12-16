@@ -23,6 +23,10 @@ on:
         description: "Generate and attach image SBOM/checksums"
         type: boolean
         default: true
+      syft_image:
+        description: "Pinned Syft base image reference (tag@sha256 digest recommended)"
+        required: false
+        default: "anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a"
 
 permissions:
   contents: read
@@ -34,7 +38,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        target: [server, worker, runner]
+        target: [server, worker, runner, scanner-betterleaks, scanner-syft]
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -45,6 +49,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build image
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -53,6 +58,10 @@ jobs:
           tags: ${{ inputs.registry }}/purplepanther-${{ matrix.target }}:${{ inputs.version }}
           load: ${{ !inputs.push }}
           sbom: ${{ inputs.sbom }}
+          build-args: |
+            SYFT_IMAGE=${{ inputs.syft_image }}
+      - name: Write image digest
+        run: echo "${{ steps.build.outputs.digest }}" > purplepanther-${{ matrix.target }}-${{ inputs.version }}.digest
       - name: Save local image artifact
         if: ${{ !inputs.push }}
         run: docker save ${{ inputs.registry }}/purplepanther-${{ matrix.target }}:${{ inputs.version }} | gzip > purplepanther-${{ matrix.target }}-${{ inputs.version }}.tar.gz
@@ -61,7 +70,15 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: purplepanther-${{ matrix.target }}-${{ inputs.version }}
-          path: purplepanther-${{ matrix.target }}-${{ inputs.version }}.tar.gz
+          path: |
+            purplepanther-${{ matrix.target }}-${{ inputs.version }}.tar.gz
+            purplepanther-${{ matrix.target }}-${{ inputs.version }}.digest
+      - name: Upload pushed image digest
+        if: ${{ inputs.push }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: purplepanther-${{ matrix.target }}-${{ inputs.version }}-digest
+          path: purplepanther-${{ matrix.target }}-${{ inputs.version }}.digest
       - name: Install cosign
         if: ${{ inputs.push && inputs.sign }}
         uses: sigstore/cosign-installer@v3

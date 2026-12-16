@@ -6,11 +6,13 @@ or model credentials.
 ## Start
 
 ```sh
-docker compose up --build
+make up
 ```
 
-Open <http://localhost:8080>. The stack runs Caddy, the API and console,
-PostgreSQL, and the worker. Only the proxy publishes a port.
+`make up` builds the scanner images then starts Compose. Open
+<http://localhost:8080>. The stack runs Caddy, the API and console, PostgreSQL,
+the worker, the verification runner, and the scanner runner. Only the proxy
+publishes a port; scanner containers run no-network with read-only workspaces.
 
 ## Seed the demo
 
@@ -20,7 +22,8 @@ Click **Run demo scan**, or:
 curl -X POST http://localhost:8080/api/v1/dev/demo-scan
 ```
 
-The worker scans `demo/repo` and stores:
+The worker uploads `demo/repo` to `scanner-runner`, which runs Betterleaks and
+Syft in ephemeral hardened containers, and stores:
 
 - 1 Betterleaks secret finding (synthetic canary, redacted)
 - 1 mock AI SAST SQL injection finding

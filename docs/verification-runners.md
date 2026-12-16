@@ -4,17 +4,28 @@ PurplePanther's Fix now flow can require baseline and candidate test commands to
 pass before it opens a fix pull request. Verification runs on PurplePanther's
 self-hosted `runner` service, not on GitHub Actions or GitLab CI.
 
+The same `runner` binary also serves isolated scanner endpoints
+(`PURPLEPANTHER_RUNNER_ROLE=scan`); production Compose runs a separate
+`runner` (`verify`) and `scanner-runner` (`scan`) with independent Docker
+daemons and concurrency pools. See
+[scanner-isolation.md](./scanner-isolation.md).
+
 ## Architecture
 
 ```text
 worker (no Docker socket)
   -> applies candidate fixes to a workspace
-  -> POSTs baseline + candidate archives to runner:8090
-runner (owns Docker socket)
+  -> POSTs baseline + candidate archives to runner:8090 (/v1/verify)
+runner (owns Docker socket, RUNNER_ROLE=verify or all)
   -> launches an ephemeral container per project/phase
   -> runs operator-configured commands
   -> removes the container and returns structured results
   -> worker records the verification run and only opens a fix PR if passed
+
+worker -> POSTs workspace archive + spec to scanner-runner:8090 (/v1/scan)
+scanner-runner (RUNNER_ROLE=scan, owns Docker socket)
+  -> launches an ephemeral hardened scanner container (no network, read-only workspace)
+  -> returns normalized findings/packages/outcome/version
 ```
 
 Configuration is stored per repository through:

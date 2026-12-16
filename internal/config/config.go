@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -50,6 +51,8 @@ type Config struct {
 	PublicURL           string
 	BetterleaksBinary   string
 	SecretHMACKey       string
+	SecretsMode         string
+	SyftMode            string
 
 	NotifyWebhookURL string
 	NotifySlackURL   string
@@ -63,18 +66,28 @@ type Config struct {
 	RetentionDays      int
 	AuditRetentionDays int
 
-	RunnerAddr           string
-	RunnerToken          string
-	RunnerURL            string
-	RunnerImagePython    string
-	RunnerImageNode      string
-	RunnerImageGo        string
-	RunnerImageRust      string
-	RunnerCommandTimeout time.Duration
-	RunnerConcurrency    int
-	RunnerRequireDigest  bool
-	OSVBaseURL           string
-	SyftBinary           string
+	RunnerAddr                    string
+	RunnerRole                    string
+	RunnerToken                   string
+	RunnerURL                     string
+	RunnerImagePython             string
+	RunnerImageNode               string
+	RunnerImageGo                 string
+	RunnerImageRust               string
+	RunnerCommandTimeout          time.Duration
+	RunnerConcurrency             int
+	RunnerRequireDigest           bool
+	RunnerScanConcurrency         int
+	RunnerScanTimeout             time.Duration
+	RunnerBetterleaksTimeout      time.Duration
+	RunnerSyftTimeout             time.Duration
+	RunnerScanMaxOutputBytes      int
+	RunnerScannerImageBetterleaks string
+	RunnerScannerImageSyft        string
+	ScannerRunnerURL              string
+	ScannerRunnerToken            string
+	OSVBaseURL                    string
+	SyftBinary                    string
 }
 
 // Load reads configuration from the environment and applies local-development
@@ -105,30 +118,37 @@ func Load() (Config, error) {
 		AIModel:            env("PURPLEPANTHER_AI_MODEL", ""),
 		AIProvider:         env("PURPLEPANTHER_AI_PROVIDER", "openai"),
 
-		GitHubWebhookSecret: env("PURPLEPANTHER_GITHUB_WEBHOOK_SECRET", ""),
-		GitHubAPIURL:        env("PURPLEPANTHER_GITHUB_API_URL", "https://api.github.com"),
-		GitHubCheckName:     env("PURPLEPANTHER_GITHUB_CHECK_NAME", "PurplePanther Security"),
-		GitHubAICheckName:   env("PURPLEPANTHER_GITHUB_AI_CHECK_NAME", "PurplePanther AI SAST"),
-		PublicURL:           env("PURPLEPANTHER_PUBLIC_URL", "http://localhost:8080"),
-		BetterleaksBinary:   env("PURPLEPANTHER_BETTERLEAKS_BINARY", "betterleaks"),
-		SecretHMACKey:       env("PURPLEPANTHER_SECRET_HMAC_KEY", ""),
-		NotifyWebhookURL:    env("PURPLEPANTHER_NOTIFY_WEBHOOK_URL", ""),
-		NotifySlackURL:      env("PURPLEPANTHER_NOTIFY_SLACK_WEBHOOK_URL", ""),
-		SMTPHost:            env("PURPLEPANTHER_SMTP_HOST", ""),
-		SMTPUsername:        env("PURPLEPANTHER_SMTP_USERNAME", ""),
-		SMTPPassword:        env("PURPLEPANTHER_SMTP_PASSWORD", ""),
-		SMTPFrom:            env("PURPLEPANTHER_SMTP_FROM", ""),
-		SMTPTo:              env("PURPLEPANTHER_SMTP_TO", ""),
-		RunnerAddr:          env("PURPLEPANTHER_RUNNER_ADDR", ":8090"),
-		RunnerToken:         env("PURPLEPANTHER_RUNNER_TOKEN", ""),
-		RunnerURL:           env("PURPLEPANTHER_RUNNER_URL", ""),
-		RunnerImagePython:   env("PURPLEPANTHER_RUNNER_IMAGE_PYTHON", "python:3-alpine"),
-		RunnerImageNode:     env("PURPLEPANTHER_RUNNER_IMAGE_NODE", "node:24-bookworm-slim"),
-		RunnerImageGo:       env("PURPLEPANTHER_RUNNER_IMAGE_GO", "golang:1.27-alpine"),
-		RunnerImageRust:     env("PURPLEPANTHER_RUNNER_IMAGE_RUST", "rust:1-alpine"),
-		RunnerRequireDigest: envBool("PURPLEPANTHER_RUNNER_REQUIRE_DIGEST", false),
-		OSVBaseURL:          env("PURPLEPANTHER_OSV_BASE_URL", "https://api.osv.dev"),
-		SyftBinary:          env("PURPLEPANTHER_SYFT_BINARY", "syft"),
+		GitHubWebhookSecret:           env("PURPLEPANTHER_GITHUB_WEBHOOK_SECRET", ""),
+		GitHubAPIURL:                  env("PURPLEPANTHER_GITHUB_API_URL", "https://api.github.com"),
+		GitHubCheckName:               env("PURPLEPANTHER_GITHUB_CHECK_NAME", "PurplePanther Security"),
+		GitHubAICheckName:             env("PURPLEPANTHER_GITHUB_AI_CHECK_NAME", "PurplePanther AI SAST"),
+		PublicURL:                     env("PURPLEPANTHER_PUBLIC_URL", "http://localhost:8080"),
+		BetterleaksBinary:             env("PURPLEPANTHER_BETTERLEAKS_BINARY", "betterleaks"),
+		SecretHMACKey:                 env("PURPLEPANTHER_SECRET_HMAC_KEY", ""),
+		SecretsMode:                   env("PURPLEPANTHER_SECRETS_MODE", ""),
+		SyftMode:                      env("PURPLEPANTHER_SYFT_MODE", ""),
+		NotifyWebhookURL:              env("PURPLEPANTHER_NOTIFY_WEBHOOK_URL", ""),
+		NotifySlackURL:                env("PURPLEPANTHER_NOTIFY_SLACK_WEBHOOK_URL", ""),
+		SMTPHost:                      env("PURPLEPANTHER_SMTP_HOST", ""),
+		SMTPUsername:                  env("PURPLEPANTHER_SMTP_USERNAME", ""),
+		SMTPPassword:                  env("PURPLEPANTHER_SMTP_PASSWORD", ""),
+		SMTPFrom:                      env("PURPLEPANTHER_SMTP_FROM", ""),
+		SMTPTo:                        env("PURPLEPANTHER_SMTP_TO", ""),
+		RunnerAddr:                    env("PURPLEPANTHER_RUNNER_ADDR", ":8090"),
+		RunnerRole:                    env("PURPLEPANTHER_RUNNER_ROLE", "all"),
+		RunnerToken:                   env("PURPLEPANTHER_RUNNER_TOKEN", ""),
+		RunnerURL:                     env("PURPLEPANTHER_RUNNER_URL", ""),
+		RunnerImagePython:             env("PURPLEPANTHER_RUNNER_IMAGE_PYTHON", "python:3-alpine"),
+		RunnerImageNode:               env("PURPLEPANTHER_RUNNER_IMAGE_NODE", "node:24-bookworm-slim"),
+		RunnerImageGo:                 env("PURPLEPANTHER_RUNNER_IMAGE_GO", "golang:1.27-alpine"),
+		RunnerImageRust:               env("PURPLEPANTHER_RUNNER_IMAGE_RUST", "rust:1-alpine"),
+		RunnerRequireDigest:           envBool("PURPLEPANTHER_RUNNER_REQUIRE_DIGEST", false),
+		RunnerScannerImageBetterleaks: env("PURPLEPANTHER_RUNNER_IMAGE_BETTERLEAKS", "purplepanther-scanner-betterleaks:local"),
+		RunnerScannerImageSyft:        env("PURPLEPANTHER_RUNNER_IMAGE_SYFT", "purplepanther-scanner-syft:local"),
+		ScannerRunnerURL:              env("PURPLEPANTHER_SCANNER_RUNNER_URL", ""),
+		ScannerRunnerToken:            env("PURPLEPANTHER_SCANNER_RUNNER_TOKEN", ""),
+		OSVBaseURL:                    env("PURPLEPANTHER_OSV_BASE_URL", "https://api.osv.dev"),
+		SyftBinary:                    env("PURPLEPANTHER_SYFT_BINARY", "syft"),
 	}
 
 	var err error
@@ -147,10 +167,31 @@ func Load() (Config, error) {
 	if cfg.RunnerConcurrency, err = envInt("PURPLEPANTHER_RUNNER_CONCURRENCY", 1); err != nil {
 		return Config{}, err
 	}
+	if cfg.RunnerScanConcurrency, err = envInt("PURPLEPANTHER_RUNNER_SCAN_CONCURRENCY", 1); err != nil {
+		return Config{}, err
+	}
+	if cfg.RunnerScanTimeout, err = envDuration("PURPLEPANTHER_RUNNER_SCAN_TIMEOUT", 2*time.Minute); err != nil {
+		return Config{}, err
+	}
+	if cfg.RunnerBetterleaksTimeout, err = envDuration("PURPLEPANTHER_RUNNER_BETTERLEAKS_TIMEOUT", cfg.RunnerScanTimeout); err != nil {
+		return Config{}, err
+	}
+	if cfg.RunnerSyftTimeout, err = envDuration("PURPLEPANTHER_RUNNER_SYFT_TIMEOUT", cfg.RunnerScanTimeout); err != nil {
+		return Config{}, err
+	}
+	if cfg.RunnerScanMaxOutputBytes, err = envInt("PURPLEPANTHER_RUNNER_SCAN_MAX_OUTPUT_BYTES", 32<<20); err != nil {
+		return Config{}, err
+	}
+	if cfg.RunnerScanMaxOutputBytes <= 0 {
+		return Config{}, fmt.Errorf("PURPLEPANTHER_RUNNER_SCAN_MAX_OUTPUT_BYTES must be positive")
+	}
 	if cfg.AICostInputPer1M, err = envFloat("PURPLEPANTHER_AI_COST_INPUT_PER_1M", 0); err != nil {
 		return Config{}, err
 	}
 	if cfg.AICostOutputPer1M, err = envFloat("PURPLEPANTHER_AI_COST_OUTPUT_PER_1M", 0); err != nil {
+		return Config{}, err
+	}
+	if err := normalizeConfigEnums(&cfg); err != nil {
 		return Config{}, err
 	}
 
@@ -206,6 +247,48 @@ func (c Config) LinkSigningKey() string {
 		return c.SecretHMACKey
 	}
 	return c.GitHubWebhookSecret
+}
+
+func normalizeConfigEnums(cfg *Config) error {
+	cfg.RunnerRole = strings.ToLower(strings.TrimSpace(cfg.RunnerRole))
+	if cfg.RunnerRole == "" {
+		cfg.RunnerRole = "all"
+	}
+	switch cfg.RunnerRole {
+	case "verify", "scan", "all":
+	default:
+		return fmt.Errorf("PURPLEPANTHER_RUNNER_ROLE must be verify, scan, or all")
+	}
+	runnerConfigured := cfg.RunnerURL != "" || cfg.ScannerRunnerURL != ""
+
+	cfg.SecretsMode = strings.ToLower(strings.TrimSpace(cfg.SecretsMode))
+	if cfg.SecretsMode == "" {
+		if runnerConfigured {
+			cfg.SecretsMode = "runner"
+		} else {
+			cfg.SecretsMode = "local"
+		}
+	}
+	switch cfg.SecretsMode {
+	case "local", "runner":
+	default:
+		return fmt.Errorf("PURPLEPANTHER_SECRETS_MODE must be local or runner")
+	}
+
+	cfg.SyftMode = strings.ToLower(strings.TrimSpace(cfg.SyftMode))
+	if cfg.SyftMode == "" {
+		if runnerConfigured {
+			cfg.SyftMode = "runner"
+		} else {
+			cfg.SyftMode = "local"
+		}
+	}
+	switch cfg.SyftMode {
+	case "local", "runner", "disabled":
+	default:
+		return fmt.Errorf("PURPLEPANTHER_SYFT_MODE must be local, runner, or disabled")
+	}
+	return nil
 }
 
 func env(key, fallback string) string {

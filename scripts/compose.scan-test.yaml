@@ -1,0 +1,4 @@
+services:
+  scanner-runner:
+    ports:
+      - "127.0.0.1:${PURPLEPANTHER_SCANNER_TEST_PORT:-18090}:8090"

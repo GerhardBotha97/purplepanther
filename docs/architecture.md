@@ -6,9 +6,11 @@
 | --- | --- |
 | `proxy` | TLS termination and the only published port |
 | `server` | HTTP API, console assets, webhook intake, policy and findings API |
-| `worker` | PostgreSQL job leases, repository fetch orchestration, deterministic scanner containers, AI SAST analysis |
+| `worker` | PostgreSQL job leases, repository fetch orchestration, AI SAST analysis; no Docker socket or scanner binaries in production |
+| `runner` (`verify`) | Owns Docker socket; runs baseline/candidate verification containers |
+| `scanner-runner` (`scan`) | Owns Docker socket; runs Betterleaks/Syft in ephemeral, no-network containers (same binary, `RUNNER_ROLE=scan`) |
 | `postgres` | application data, job queue, findings, advisory data, bounded SBOMs |
-| deterministic scanners | Betterleaks, OSV-Scanner, and Syft in ephemeral, no-network containers |
+| deterministic scanners | Betterleaks and Syft containers; OSV-Scanner can be added as a scanner id without changing the internal API |
 | AI SAST analyzer | read-only source context plus an operator-authorized model endpoint |
 
 ## Trust boundaries
@@ -16,9 +18,11 @@
 1. **GitHub to PurplePanther.** Webhook signatures are verified before a delivery is
    recorded. Repository content is untrusted and is fetched with a short-lived,
    repository-scoped installation token.
-2. **Worker to scanner.** The worker mounts the Docker socket. Scanner
-   containers never receive the socket, credentials, or host paths other than
-   the read-only job workspace.
+2. **Worker to runner.** The worker never mounts the Docker socket. It sends
+   bounded workspace archives and scan specs over an authenticated internal
+   link to the verification or scanner runner. Scanner containers never receive
+   the socket, credentials, network access, or host paths; the extracted
+   workspace/config is delivered through read-only Docker volumes.
 3. **Repository to AI SAST.** Betterleaks scans and redacts secrets before any
    model input. The AI analysis process has no shell, no publishing access, and
    only a read-only tool registry plus the model endpoint.
@@ -53,7 +57,9 @@ SAST blocking requires explicit policy opt-in after evaluation.
   PostgreSQL directly. This is the production default.
 
 The PostgreSQL job queue is the scheduler. Compose runs long-lived services;
-the worker creates one ephemeral scanner container per adapter.
+the scanner runner creates one ephemeral scanner container per scan request
+with network disabled, a read-only workspace mount, and image digest
+enforcement in production. See [scanner-isolation.md](./scanner-isolation.md).
 
 ## Deliberate limits in the first implementation
 

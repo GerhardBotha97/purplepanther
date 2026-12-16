@@ -18,7 +18,10 @@ import (
 	"github.com/purplepanther/purplepanther/internal/github"
 	"github.com/purplepanther/purplepanther/internal/notify"
 	"github.com/purplepanther/purplepanther/internal/runner"
+	"github.com/purplepanther/purplepanther/internal/scanapi"
+	"github.com/purplepanther/purplepanther/internal/scanner"
 	"github.com/purplepanther/purplepanther/internal/scanner/betterleaks"
+	scanremote "github.com/purplepanther/purplepanther/internal/scanner/remote"
 	"github.com/purplepanther/purplepanther/internal/secret"
 	"github.com/purplepanther/purplepanther/internal/store"
 	"github.com/purplepanther/purplepanther/internal/verify"
@@ -172,11 +175,40 @@ func runWorker(cfg config.Config, log *slog.Logger) error {
 		log.Warn("secret encryption unavailable; model API keys cannot be decrypted", "error", err)
 		box = nil
 	}
+	scannerURL := cfg.ScannerRunnerURL
+	if scannerURL == "" {
+		scannerURL = cfg.RunnerURL
+	}
+	scannerToken := cfg.ScannerRunnerToken
+	if scannerToken == "" {
+		scannerToken = cfg.RunnerToken
+	}
+	var scanClient *scanremote.Client
+	if cfg.SecretsMode == "runner" || cfg.SyftMode == "runner" {
+		if scannerURL == "" {
+			return errors.New("scanner runner URL is required when PURPLEPANTHER_SECRETS_MODE or PURPLEPANTHER_SYFT_MODE is runner")
+		}
+		if scannerToken == "" {
+			log.Warn("scanner runner URL is configured without a runner token")
+		}
+		scanTimeout := 10 * time.Minute
+		if cfg.RunnerScanTimeout+2*time.Minute > scanTimeout {
+			scanTimeout = cfg.RunnerScanTimeout + 2*time.Minute
+		}
+		scanClient = scanremote.NewClient(scannerURL, scannerToken, scanTimeout)
+	}
+
+	secretsAdapter := scanner.Adapter(betterleaks.New(cfg.BetterleaksBinary))
+	if cfg.SecretsMode == "runner" {
+		secretsAdapter = scanremote.NewSecretsAdapter(scanClient)
+	}
 	opts := worker.Options{
 		SecretBox:    box,
 		GitHub:       gh,
-		Secrets:      betterleaks.New(cfg.BetterleaksBinary),
+		Secrets:      secretsAdapter,
 		SyftBinary:   cfg.SyftBinary,
+		SyftMode:     cfg.SyftMode,
+		ScanRunner:   scanClient,
 		WorkspaceDir: cfg.WorkspaceDir,
 		CheckName:    cfg.GitHubCheckName,
 		AICheckName:  cfg.GitHubAICheckName,
@@ -192,6 +224,11 @@ func runWorker(cfg config.Config, log *slog.Logger) error {
 			SMTPTo:     cfg.SMTPTo,
 		}),
 	}
+	log.Info("worker scanner modes configured",
+		"secrets_mode", cfg.SecretsMode,
+		"syft_mode", cfg.SyftMode,
+		"scanner_runner_configured", scanClient != nil,
+	)
 	if cfg.RunnerURL != "" {
 		if cfg.RunnerToken == "" {
 			log.Warn("verification runner URL is configured without PURPLEPANTHER_RUNNER_TOKEN")
@@ -213,12 +250,14 @@ func runWorker(cfg config.Config, log *slog.Logger) error {
 
 func runRunner(cfg config.Config, log *slog.Logger) error {
 	if cfg.RunnerToken == "" {
-		return errors.New("PURPLEPANTHER_RUNNER_TOKEN is required to start the verification runner")
+		return errors.New("PURPLEPANTHER_RUNNER_TOKEN is required to start the runner")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	role := runner.NormalizeRole(cfg.RunnerRole)
 	r := runner.New(runner.Options{
 		Token:  cfg.RunnerToken,
+		Role:   role,
 		Logger: log,
 		Images: map[string]string{
 			"python": cfg.RunnerImagePython,
@@ -229,6 +268,17 @@ func runRunner(cfg config.Config, log *slog.Logger) error {
 		CommandTimeout: cfg.RunnerCommandTimeout,
 		Concurrency:    cfg.RunnerConcurrency,
 		RequireDigest:  cfg.RunnerRequireDigest,
+		ScannerImages: map[string]string{
+			scanapi.ScannerBetterleaks: cfg.RunnerScannerImageBetterleaks,
+			scanapi.ScannerSyft:        cfg.RunnerScannerImageSyft,
+		},
+		ScannerTimeouts: map[string]time.Duration{
+			scanapi.ScannerBetterleaks: cfg.RunnerBetterleaksTimeout,
+			scanapi.ScannerSyft:        cfg.RunnerSyftTimeout,
+		},
+		ScanConcurrency:    cfg.RunnerScanConcurrency,
+		ScanTimeout:        cfg.RunnerScanTimeout,
+		MaxScanOutputBytes: cfg.RunnerScanMaxOutputBytes,
 	})
 	srv := &http.Server{
 		Addr:              cfg.RunnerAddr,
@@ -240,7 +290,7 @@ func runRunner(cfg config.Config, log *slog.Logger) error {
 	}
 	errCh := make(chan error, 1)
 	go func() {
-		log.Info("verification runner listening", "addr", cfg.RunnerAddr)
+		log.Info("runner listening", "addr", cfg.RunnerAddr, "role", role)
 		errCh <- srv.ListenAndServe()
 	}()
 	select {
@@ -339,7 +389,7 @@ func usage() {
 Usage:
   purplepanther serve            Run the API and console
   purplepanther worker           Run the PostgreSQL job worker
-  purplepanther runner           Run the self-hosted verification runner
+  purplepanther runner           Run the self-hosted verification/scanner runner
   purplepanther migrate          Apply embedded migrations
   purplepanther rotate-keys      Re-encrypt stored model keys with a new encryption key
   purplepanther eval-ai-sast     Run the AI SAST evaluation corpus
@@ -360,6 +410,15 @@ Environment:
   PURPLEPANTHER_GITHUB_WEBHOOK_SECRET     GitHub webhook HMAC secret
   PURPLEPANTHER_GITHUB_API_URL            GitHub API base URL
   PURPLEPANTHER_WORKSPACE_DIR             Worker checkout directory
-  PURPLEPANTHER_BETTERLEAKS_BINARY        Betterleaks binary path
+  PURPLEPANTHER_BETTERLEAKS_BINARY        Betterleaks binary path (local development mode)
+  PURPLEPANTHER_SECRETS_MODE              local or runner
+  PURPLEPANTHER_SYFT_MODE                 local, runner, or disabled
+  PURPLEPANTHER_RUNNER_URL                Verification runner URL
+  PURPLEPANTHER_SCANNER_RUNNER_URL        Scanner runner URL (defaults to RUNNER_URL)
+  PURPLEPANTHER_RUNNER_TOKEN              Runner bearer token
+  PURPLEPANTHER_RUNNER_ROLE               verify, scan, or all (default all)
+  PURPLEPANTHER_RUNNER_IMAGE_BETTERLEAKS  Betterleaks scanner container image
+  PURPLEPANTHER_RUNNER_IMAGE_SYFT         Syft scanner container image
+  PURPLEPANTHER_RUNNER_REQUIRE_DIGEST     Require scanner/verification images by digest
 `)
 }

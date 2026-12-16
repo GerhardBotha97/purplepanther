@@ -1,0 +1,155 @@
+# Scanner container isolation
+
+PurplePanther executes deterministic scanners in ephemeral, hardened containers
+on the self-hosted `runner` service. The worker never mounts the Docker socket
+and never needs scanner binaries in production.
+
+## Architecture
+
+```text
+worker (no Docker socket, no scanner binaries)
+  -> tars bounded workspace
+  -> POST /v1/scan  (multipart spec + workspace.tar.gz, bearer token)
+scanner-runner (`purplepanther runner`, PURPLEPANTHER_RUNNER_ROLE=scan)
+  -> validates auth and bounded archive / spec
+  -> launches ephemeral scanner container with no network and read-only workspace
+  -> returns normalized findings/packages, outcome, limitations, duration, version
+  -> removes the container and extracted workspace
+```
+
+The verification runner (`PURPLEPANTHER_RUNNER_ROLE=verify`) runs separately
+with its own concurrency pool, Docker daemon, and service host. For local
+development a single `PURPLEPANTHER_RUNNER_ROLE=all` process can serve both
+APIs; verification and scanner concurrency are always separate semaphores.
+
+## Runner roles
+
+`PURPLEPANTHER_RUNNER_ROLE` accepts:
+
+| Role | Endpoints |
+| --- | --- |
+| `verify` | `POST /v1/verify` |
+| `scan` | `POST /v1/scan`, `POST /v1/scan/secrets`, `POST /v1/scan/sbom` |
+| `all` (default) | both |
+
+`GET /healthz` is always available and reports the active role. Disabled
+endpoints return `404`; enabled endpoints require
+`Authorization: Bearer <PURPLEPANTHER_RUNNER_TOKEN>`.
+
+## Internal scan API
+
+All scan endpoints accept multipart form data with:
+
+- `spec`: JSON scan specification, including HMAC key/fingerprint config when
+  configured. The spec is never logged by the runner or worker.
+- `workspace`: bounded `workspace.tar.gz` (the `workspace.tar.gz` field name is
+  also accepted). Extraction uses the shared safe tar extractor: absolute
+  paths, traversal, links, special files, oversized archives, and excess file
+  counts are rejected.
+
+`POST /v1/scan` takes the scanner id from the spec (`betterleaks`, `syft`);
+the convenience endpoints set/verify the expected scanner id.
+
+Response fields:
+
+- `scanner`, `outcome` (`complete`, `incomplete`, `timeout`, `error`)
+- `findings` (`scanner.Finding`) and/or `packages` (`sca.Package`)
+- `coverage`, `limitations`, `diagnostics`
+- `duration_ms`, `scanner_version`
+
+Betterleaks runs detection-only with `--redact`, validation/analysis disabled,
+and fingerprint HMAC support. Raw secret values are never returned or logged.
+Scanner output and stderr are bounded byte caps; output overflow is reported as
+an error outcome rather than truncated JSON.
+
+Adding a future scanner (for example `osv-scanner`) only requires registering a
+scanner executor on the runner with its container arguments and parser. The
+wire protocol and worker client do not change.
+
+## Scanner container hardening
+
+Every scanner container is launched with:
+
+- `--network none` (OSV feed downloads remain a control-plane sync job)
+- read-only root filesystem and tmpfs `/tmp`
+- non-root UID/GID `65534:65534`
+- `--cap-drop ALL` and `no-new-privileges`
+- PID, memory, and CPU limits
+- workspace and optional config delivered through Docker-managed volumes
+  mounted **read-only**; volumes are populated before start via a short-lived
+  helper container and removed after cleanup (no host bind paths, which also
+  works when the runner itself runs in Compose)
+- no Docker socket, no credentials, and no host paths
+- digest validation when `PURPLEPANTHER_RUNNER_REQUIRE_DIGEST=true`
+- per-scanner timeout and output byte cap
+- mandatory `docker rm -f` cleanup, including on timeout/error
+
+## Images and Compose
+
+Dockerfile targets:
+
+- `scanner-betterleaks`: pinned Betterleaks build on a minimal distroless runtime
+- `scanner-syft`: pinned Syft official image (override with `SYFT_IMAGE`,
+  preferably `tag@sha256:...`)
+- `worker`: production worker without Docker CLI or scanner binaries
+- `worker-dev`: local fallback with Betterleaks and Syft binaries
+
+Compose runs:
+
+- `runner`: `PURPLEPANTHER_RUNNER_ROLE=verify`, verification concurrency and
+  toolchain images.
+- `scanner-runner`: `PURPLEPANTHER_RUNNER_ROLE=scan`, Docker socket, scanner
+  concurrency, scanner image envs, timeout/output caps.
+- `worker`: defaults to `PURPLEPANTHER_SECRETS_MODE=runner` and
+  `PURPLEPANTHER_SYFT_MODE=runner` in Compose, pointing at `runner` and
+  `scanner-runner`.
+
+`make up` builds the local scanner images before Compose starts. For local
+development without runner services, build the `worker-dev` target or run the
+worker binary with local binaries and `PURPLEPANTHER_SECRETS_MODE=local`,
+`PURPLEPANTHER_SYFT_MODE=local`.
+
+Release workflow `release-images` builds `server`, `worker`, `runner`,
+`scanner-betterleaks`, and `scanner-syft`, with SBOM, digest artifact, push,
+and cosign signing options. Production must pin scanner images by digest and
+set `PURPLEPANTHER_RUNNER_REQUIRE_DIGEST=true`.
+
+## Worker configuration
+
+| Variable | Values | Notes |
+| --- | --- | --- |
+| `PURPLEPANTHER_SECRETS_MODE` | `local`, `runner` | Defaults to `runner` when a runner URL is configured, otherwise `local` |
+| `PURPLEPANTHER_SYFT_MODE` | `local`, `runner`, `disabled` | Same runner-URL default; `disabled` skips SBOM enrichment |
+| `PURPLEPANTHER_RUNNER_URL` | URL | Verification runner URL |
+| `PURPLEPANTHER_SCANNER_RUNNER_URL` | URL | Scanner runner URL; falls back to `RUNNER_URL` |
+| `PURPLEPANTHER_RUNNER_TOKEN` | token | Bearer token; scanner fallback uses the same token |
+| `PURPLEPANTHER_SCANNER_RUNNER_TOKEN` | token | Optional separate scanner token |
+| `PURPLEPANTHER_RUNNER_ROLE` | `verify`, `scan`, `all` | Runner role (default `all`) |
+| `PURPLEPANTHER_RUNNER_IMAGE_BETTERLEAKS` | image ref | Scanner container image |
+| `PURPLEPANTHER_RUNNER_IMAGE_SYFT` | image ref | Scanner container image |
+| `PURPLEPANTHER_RUNNER_SCAN_CONCURRENCY` | int | Separate scanner semaphore (default 1) |
+| `PURPLEPANTHER_RUNNER_SCAN_TIMEOUT` | duration | Default per-scanner timeout (default 2m) |
+| `PURPLEPANTHER_RUNNER_BETTERLEAKS_TIMEOUT` / `_SYFT_TIMEOUT` | duration | Per-scanner overrides |
+| `PURPLEPANTHER_RUNNER_SCAN_MAX_OUTPUT_BYTES` | int | Scanner stdout cap (default 32 MiB) |
+
+In runner mode the worker tars the workspace, sends it to the scanner runner,
+and maps the response into the existing `scanner.Result` / Syft merge path.
+Runner outages fail the job so the durable job queue retries with backoff;
+Syft runner timeout/error/incomplete outcomes add a coverage limitation so the
+scan is reported as incomplete instead of silently clean.
+
+## Testing
+
+- `go test ./internal/runner` covers scan endpoints, auth/roles, hardening
+  arguments, archive traversal/size limits, timeout, output caps, digest pinning,
+  cleanup, scanner concurrency, and separate verification/scan pools using a
+  fake Docker command.
+- `go test ./internal/scanner/remote` compares local Betterleaks normalization
+  with runner normalization on the same fixture and verifies authenticated
+  spec/config/HMAC forwarding and outage errors.
+- `go test ./internal/worker` covers local vs runner Syft merge parity,
+  disabled mode, outage, and timeout/incomplete coverage reporting.
+- `./scripts/scanner-runner-integration.sh` starts `scanner-runner` through
+  Docker Compose with the real scanner images and runs Betterleaks and Syft
+  scans against the demo fixture, checking auth, outcome, normalized output,
+  scanner versions, and redaction.

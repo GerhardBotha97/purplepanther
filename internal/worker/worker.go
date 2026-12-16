@@ -25,6 +25,7 @@ import (
 	"github.com/purplepanther/purplepanther/internal/sbom"
 	"github.com/purplepanther/purplepanther/internal/sca"
 	"github.com/purplepanther/purplepanther/internal/scanner"
+	scanremote "github.com/purplepanther/purplepanther/internal/scanner/remote"
 	"github.com/purplepanther/purplepanther/internal/secret"
 	"github.com/purplepanther/purplepanther/internal/store"
 	"github.com/purplepanther/purplepanther/internal/verify"
@@ -42,6 +43,8 @@ type Options struct {
 	BetterleaksConfig string
 	DemoRoot          string
 	SyftBinary        string
+	SyftMode          string
+	ScanRunner        *scanremote.Client
 	Enforce           bool
 	Notifier          *notify.Notifier
 	SecretBox         *secret.Box

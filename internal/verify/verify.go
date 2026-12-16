@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/purplepanther/purplepanther/internal/fetch"
 )
 
 // Project is one trusted verification project configuration.
@@ -191,13 +193,28 @@ func commandCounts(phase PhaseResult) (int, int) {
 // WriteWorkspaceTar streams a repository workspace as a tar archive. A
 // non-empty rootPrefix places files beneath that top-level directory.
 func WriteWorkspaceTar(rootDir string, dst io.Writer, rootPrefix string) error {
+	return writeWorkspaceTar(rootDir, dst, rootPrefix, fetch.Limits{})
+}
+
+// WriteWorkspaceTarBounded streams a repository workspace as a tar archive
+// while enforcing file count and total byte limits.
+func WriteWorkspaceTarBounded(rootDir string, dst io.Writer, rootPrefix string, limits fetch.Limits) error {
+	if limits.MaxFiles <= 0 && limits.MaxBytes <= 0 {
+		return writeWorkspaceTar(rootDir, dst, rootPrefix, limits)
+	}
+	return writeWorkspaceTar(rootDir, dst, rootPrefix, limits)
+}
+
+func writeWorkspaceTar(rootDir string, dst io.Writer, rootPrefix string, limits fetch.Limits) error {
 	tw := tar.NewWriter(dst)
-	defer tw.Close()
 	rootAbs, err := filepath.Abs(rootDir)
 	if err != nil {
+		_ = tw.Close()
 		return fmt.Errorf("resolve workspace root: %w", err)
 	}
-	return filepath.WalkDir(rootAbs, func(current string, entry os.DirEntry, walkErr error) error {
+	var files int
+	var total int64
+	walkErr := filepath.WalkDir(rootAbs, func(current string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -232,6 +249,12 @@ func WriteWorkspaceTar(rootDir string, dst io.Writer, rootPrefix string) error {
 		if !info.Mode().IsRegular() {
 			return nil
 		}
+		if limits.MaxFiles > 0 && files+1 > limits.MaxFiles {
+			return fmt.Errorf("workspace exceeds %d files", limits.MaxFiles)
+		}
+		if limits.MaxBytes > 0 && total+info.Size() > limits.MaxBytes {
+			return fmt.Errorf("workspace exceeds %d bytes", limits.MaxBytes)
+		}
 		header, err := tar.FileInfoHeader(info, "")
 		if err != nil {
 			return err
@@ -245,11 +268,21 @@ func WriteWorkspaceTar(rootDir string, dst io.Writer, rootPrefix string) error {
 		if err != nil {
 			return err
 		}
-		_, copyErr := io.Copy(tw, file)
+		written, copyErr := io.Copy(tw, file)
 		closeErr := file.Close()
+		files++
+		total += written
+		if limits.MaxBytes > 0 && total > limits.MaxBytes {
+			return fmt.Errorf("workspace exceeds %d bytes", limits.MaxBytes)
+		}
 		if copyErr != nil {
 			return copyErr
 		}
 		return closeErr
 	})
+	closeErr := tw.Close()
+	if walkErr != nil {
+		return walkErr
+	}
+	return closeErr
 }

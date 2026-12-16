@@ -31,8 +31,9 @@ generation, and license policy in one review and findings workflow.
 The authoritative product plan is [plan.md](./plan.md). Architecture and trust
 boundaries are in [docs/architecture.md](./docs/architecture.md), the AI SAST
 harness is documented in [docs/ai-sast.md](./docs/ai-sast.md), GitHub App
-setup is in [docs/github-app.md](./docs/github-app.md), verification runners
-are in [docs/verification-runners.md](./docs/verification-runners.md),
+setup is in [docs/github-app.md](./docs/github-app.md), scanner container
+isolation is in [docs/scanner-isolation.md](./docs/scanner-isolation.md),
+verification runners are in [docs/verification-runners.md](./docs/verification-runners.md),
 authentication and RBAC are in [docs/authorization.md](./docs/authorization.md), notifications are in
 [docs/notifications.md](./docs/notifications.md), review guidance is in
 [docs/review-guidance.md](./docs/review-guidance.md), accessibility and browser
@@ -73,11 +74,19 @@ Requirements: Go 1.27, Node 24, Docker with Compose v2, and PostgreSQL 17
 ```sh
 cp .env.example .env
 # Set PURPLEPANTHER_ENCRYPTION_KEY to the output of: openssl rand -base64 32
-docker compose up --build
+# Set PURPLEPANTHER_RUNNER_TOKEN to a shared random token for Compose.
+make up
 ```
 
+`make up` builds the local `scanner-betterleaks` and `scanner-syft` images
+before `docker compose up --build`. Compose runs separate verification
+(`runner`) and scanner (`scanner-runner`) services and the worker defaults to
+runner modes. For backend-only local development, build the `worker-dev` image
+or use the local binaries with `PURPLEPANTHER_SECRETS_MODE=local` and
+`PURPLEPANTHER_SYFT_MODE=local`.
+
 The console is served at <http://localhost:8080>. Only the reverse proxy is
-published; PostgreSQL and the worker stay on the internal network.
+published; PostgreSQL, the worker, and runners stay on the internal network.
 
 For backend-only development:
 
@@ -96,6 +105,13 @@ npm install
 npm run dev
 ```
 
+Run the scanner-runner Compose integration test (real Betterleaks and Syft
+containers):
+
+```sh
+./scripts/scanner-runner-integration.sh
+```
+
 Run the AI SAST harness without a model:
 
 ```sh
@@ -111,7 +127,7 @@ The repository ships a synthetic demo fixture with a SQL injection, a secret
 canary, vulnerable dependencies, an AGPL package, and multiple ecosystems.
 
 ```sh
-docker compose up --build
+make up
 curl -X POST http://localhost:8080/api/v1/dev/demo-scan
 ```
 

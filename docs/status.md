@@ -57,8 +57,20 @@ working slice and the remaining gaps; it is not a production-readiness claim.
   closed, and merged state updates from webhooks; a console **PRs** tab lists
   open reviewed PRs with severity counts, remediation status, and direct links
   to the PR and review comment.
-- Self-hosted **verification runner** service (`purplepanther runner`): the
-  worker no longer has Docker socket access and sends baseline/candidate
+- Self-hosted **runner** service (`purplepanther runner`) with selectable
+  roles (`PURPLEPANTHER_RUNNER_ROLE=verify|scan|all`), separate verification
+  and scanner concurrency semaphores, and a generic authenticated scan API
+  (`POST /v1/scan`, `/v1/scan/secrets`, `/v1/scan/sbom`) returning normalized
+  findings/packages, outcome, limitations, duration, and scanner version.
+- **Scanner container isolation**: worker adapters send bounded workspace
+  archives and specs to `scanner-runner` instead of running Betterleaks/Syft
+  locally. Scanner containers run no-network, read-only rootfs, non-root,
+  cap-drop ALL, no-new-privileges, restricted PID/memory/CPU, read-only
+  Docker-volume workspace delivery (no host paths), per-scanner
+  timeout/output caps, digest pinning, and mandatory cleanup. Compose runs separate `runner` (verify) and
+  `scanner-runner` (scan) services; the production worker image has no Docker
+  CLI or scanner binaries. Local `local|runner` modes remain for development.
+- Self-hosted **verification runner** flow: worker sends baseline/candidate
   workspaces to the runner, which launches ephemeral non-root, read-only
   toolchain containers for operator-configured tests. Successful verification
   is required before a Fix now remediation opens its fix pull request, and
@@ -145,6 +157,10 @@ working slice and the remaining gaps; it is not a production-readiness claim.
 
 - Full repository scans currently scan the current tree; bounded Git history
   secret scanning and scheduled scans are not wired yet.
+- Scanner containers cover Betterleaks and Syft; OSV-Scanner is reserved as a
+  future scanner id and fits the generic executor/API without wire changes.
+  Compose integration coverage runs real scanner containers via
+  `scripts/scanner-runner-integration.sh`.
 - Ecosystem discovery covers the P0/P1 package managers and additional inputs,
   but inventory extraction is implemented for npm, requirements.txt, Go Modules,
   and Cargo. Deterministic fixed-version remediation exists for those adapters
@@ -157,11 +173,11 @@ working slice and the remaining gaps; it is not a production-readiness claim.
   implemented yet.
 - Check run publication is direct rather than durable through the outbox.
 - AI SAST is advisory and has no live-model release evaluation yet.
-- The worker currently runs Betterleaks as a local process; the scanner sandbox
-  container is the next isolation step. The verification runner service
-  currently mounts the Docker socket directly; production should run it on a
-  dedicated host or with a restricted/rootless daemon and pin runner images by
-  digest.
+- Production scanner and verification runners mount the Docker socket
+  directly; run each role on a dedicated host or with a restricted/rootless
+  daemon and pin scanner/runner images by digest
+  (`PURPLEPANTHER_RUNNER_REQUIRE_DIGEST=true`). Local development retains
+  local Betterleaks/Syft fallbacks.
 - Verification currently gates Fix now remediation candidates; running tests
   as a standalone check on arbitrary engineer PRs is a follow-up. Projects that
   need dependency installation require either pre-populated caches or the
@@ -179,7 +195,8 @@ working slice and the remaining gaps; it is not a production-readiness claim.
   protection for mutating cookie-authenticated requests, and login rate
   limiting. OIDC/SSO and per-repository browser-user grants remain deferred.
 - SCA uses a small fixture advisory snapshot, not a full OSV generation. Package
-  ecosystems are limited to the implemented parsers; Syft is not wired yet.
+  ecosystems are limited to the implemented parsers; Syft enrichment is wired
+  through the scanner runner (or a local binary in development).
 - License metadata is mostly declared or fixture-provided; license detection and
   SPDX expression edge cases need broader coverage.
 - Advisory synchronization and withdrawal replay are not implemented yet.

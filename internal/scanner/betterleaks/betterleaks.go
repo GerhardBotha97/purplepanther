@@ -105,13 +105,31 @@ func (a *Adapter) Scan(ctx context.Context, req scanner.Request) (scanner.Result
 		}
 	}
 
-	var report report
-	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+	parsed, err := ParseReport(stdout.Bytes(), req.RepoPath)
+	if err != nil {
 		return scanner.Result{
 			Outcome:     scanner.OutcomeError,
 			Coverage:    scanner.Coverage{Status: "error", Warnings: []string{"invalid betterleaks report"}},
 			Diagnostics: []string{"invalid betterleaks report"},
 		}, nil
+	}
+	return parsed.Result, nil
+}
+
+// ParsedReport is a normalized Betterleaks report plus the scanner version
+// reported by the engine.
+type ParsedReport struct {
+	Result         scanner.Result
+	ScannerVersion string
+}
+
+// ParseReport normalizes a Betterleaks v2 JSON report. workspaceRoot is
+// stripped from finding paths (the local adapter passes the checkout path and
+// the runner passes the container mount path).
+func ParseReport(data []byte, workspaceRoot string) (ParsedReport, error) {
+	var report report
+	if err := json.Unmarshal(data, &report); err != nil {
+		return ParsedReport{}, fmt.Errorf("decode betterleaks report: %w", err)
 	}
 
 	result := scanner.Result{
@@ -126,10 +144,13 @@ func (a *Adapter) Scan(ctx context.Context, req scanner.Request) (scanner.Result
 	if report.Scan.State == "incomplete" {
 		result.Outcome = scanner.OutcomeIncomplete
 	}
+	prefix := strings.TrimRight(workspaceRoot, "/")
 	for _, item := range report.Findings {
 		findingPath := item.Location.Path
-		findingPath = strings.TrimPrefix(findingPath, req.RepoPath+"/")
-		findingPath = strings.TrimPrefix(findingPath, req.RepoPath)
+		if prefix != "" {
+			findingPath = strings.TrimPrefix(findingPath, prefix+"/")
+			findingPath = strings.TrimPrefix(findingPath, prefix)
+		}
 		findingPath = strings.TrimPrefix(findingPath, "/")
 		severity := normalizeSeverity(item.Severity)
 		severitySource := "engine"
@@ -156,7 +177,7 @@ func (a *Adapter) Scan(ctx context.Context, req scanner.Request) (scanner.Result
 			},
 		})
 	}
-	return result, nil
+	return ParsedReport{Result: result, ScannerVersion: report.Scan.BetterleaksVersion}, nil
 }
 
 type report struct {

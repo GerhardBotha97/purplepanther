@@ -27,9 +27,39 @@ import (
 	"github.com/purplepanther/purplepanther/internal/verify"
 )
 
-// Options configures the verification runner.
+// Runner roles select which internal APIs a runner process serves.
+const (
+	RoleVerify = "verify"
+	RoleScan   = "scan"
+	RoleAll    = "all"
+)
+
+// ValidRole reports whether a runner role is supported.
+func ValidRole(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", RoleVerify, RoleScan, RoleAll:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeRole normalizes a runner role, defaulting to all.
+func NormalizeRole(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case RoleVerify:
+		return RoleVerify
+	case RoleScan:
+		return RoleScan
+	default:
+		return RoleAll
+	}
+}
+
+// Options configures the runner service.
 type Options struct {
 	Token          string
+	Role           string
 	Images         map[string]string
 	DockerBinary   string
 	Logger         *slog.Logger
@@ -38,6 +68,14 @@ type Options struct {
 	Concurrency    int
 	MaxOutputBytes int
 	RequireDigest  bool
+
+	// Scanner endpoint configuration.
+	ScannerImages      map[string]string
+	ScannerTimeouts    map[string]time.Duration
+	ScanConcurrency    int
+	ScanTimeout        time.Duration
+	MaxScanOutputBytes int
+	UploadLimits       fetch.Limits
 }
 
 func validatePinnedImage(image string, requireDigest bool) error {
@@ -50,14 +88,16 @@ func validatePinnedImage(image string, requireDigest bool) error {
 	return nil
 }
 
-// Runner serves the internal verification HTTP API.
+// Runner serves the internal verification and scanner HTTP APIs.
 type Runner struct {
-	opts Options
-	sem  chan struct{}
-	log  *slog.Logger
+	opts    Options
+	role    string
+	sem     chan struct{} // verification concurrency
+	scanSem chan struct{} // scanner concurrency
+	log     *slog.Logger
 }
 
-// New creates a verification runner.
+// New creates a runner.
 func New(opts Options) *Runner {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
@@ -77,18 +117,51 @@ func New(opts Options) *Runner {
 	if opts.MaxOutputBytes <= 0 {
 		opts.MaxOutputBytes = 16 * 1024
 	}
-	return &Runner{opts: opts, sem: make(chan struct{}, opts.Concurrency), log: opts.Logger}
+	if opts.ScanConcurrency <= 0 {
+		opts.ScanConcurrency = 1
+	}
+	if opts.ScanTimeout <= 0 {
+		opts.ScanTimeout = 2 * time.Minute
+	}
+	if opts.MaxScanOutputBytes <= 0 {
+		opts.MaxScanOutputBytes = 32 << 20
+	}
+	if opts.UploadLimits.MaxFiles <= 0 && opts.UploadLimits.MaxBytes <= 0 {
+		opts.UploadLimits = fetch.DefaultLimits
+	}
+	role := NormalizeRole(opts.Role)
+	return &Runner{
+		opts:    opts,
+		role:    role,
+		sem:     make(chan struct{}, opts.Concurrency),
+		scanSem: make(chan struct{}, opts.ScanConcurrency),
+		log:     opts.Logger,
+	}
 }
 
-// Handler returns the internal runner HTTP API.
+// Handler returns the internal runner HTTP API for the configured role.
 func (r *Runner) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "service": "purplepanther-runner"})
+		writeJSON(w, http.StatusOK, map[string]string{
+			"status":  "ok",
+			"service": "purplepanther-runner",
+			"role":    r.role,
+		})
 	})
-	mux.HandleFunc("POST /v1/verify", r.handleVerify)
+	if r.role == RoleVerify || r.role == RoleAll {
+		mux.HandleFunc("POST /v1/verify", r.handleVerify)
+	}
+	if r.role == RoleScan || r.role == RoleAll {
+		mux.HandleFunc("POST /v1/scan", r.handleScan)
+		mux.HandleFunc("POST /v1/scan/secrets", r.handleScanSecrets)
+		mux.HandleFunc("POST /v1/scan/sbom", r.handleScanSBOM)
+	}
 	return mux
 }
+
+func (r *Runner) roleAllowsVerify() bool { return r.role == RoleVerify || r.role == RoleAll }
+func (r *Runner) roleAllowsScan() bool   { return r.role == RoleScan || r.role == RoleAll }
 
 func (r *Runner) handleVerify(w http.ResponseWriter, req *http.Request) {
 	if !r.authorized(req) {
@@ -131,11 +204,11 @@ func (r *Runner) handleVerify(w http.ResponseWriter, req *http.Request) {
 	defer os.RemoveAll(tempRoot)
 	baselineDir := filepath.Join(tempRoot, "baseline")
 	candidateDir := filepath.Join(tempRoot, "candidate")
-	if err := extractUpload(req, "baseline", baselineDir); err != nil {
+	if err := extractUpload(req, "baseline", baselineDir, r.opts.UploadLimits); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid baseline archive: " + err.Error()})
 		return
 	}
-	if err := extractUpload(req, "candidate", candidateDir); err != nil {
+	if err := extractUpload(req, "candidate", candidateDir, r.opts.UploadLimits); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid candidate archive: " + err.Error()})
 		return
 	}
@@ -157,13 +230,31 @@ func (r *Runner) authorized(req *http.Request) bool {
 	return subtle.ConstantTimeCompare([]byte(provided), []byte(r.opts.Token)) == 1
 }
 
-func extractUpload(req *http.Request, field, dest string) error {
+func extractUpload(req *http.Request, field, dest string, limits fetch.Limits) error {
 	file, _, err := req.FormFile(field)
 	if err != nil {
 		return fmt.Errorf("missing %s archive", field)
 	}
 	defer file.Close()
-	return fetch.ExtractTarGz(file, dest, fetch.DefaultLimits)
+	return fetch.ExtractTarGz(file, dest, limits)
+}
+
+// containerHardeningArgs are the shared security flags for every ephemeral
+// runner container. Callers add the labels, network mode, workdir and mounts.
+func containerHardeningArgs(name string) []string {
+	return []string{
+		"create", "--name", name,
+		"--read-only",
+		"--tmpfs", "/tmp:rw,nosuid,nodev,exec,size=256m,mode=1777",
+		"--user", "65534:65534",
+		"--cap-drop", "ALL",
+		"--security-opt", "no-new-privileges",
+		"--pids-limit", "256",
+		"--memory", "1g",
+		"--cpus", "1",
+		"-e", "HOME=/tmp",
+		"-e", "TMPDIR=/tmp",
+	}
 }
 
 // Verify runs the baseline and candidate test commands.
@@ -257,23 +348,13 @@ func (r *Runner) runProject(ctx context.Context, phase string, index int, worksp
 	if project.Network {
 		network = "bridge"
 	}
-	createArgs := []string{
-		"create", "--name", name,
+	createArgs := containerHardeningArgs(name)
+	createArgs = append(createArgs,
 		"--label", "purplepanther.verify=1",
-		"--label", "purplepanther.phase=" + phase,
+		"--label", "purplepanther.phase="+phase,
 		"--network", network,
-		"--read-only",
-		"--tmpfs", "/tmp:rw,nosuid,nodev,exec,size=256m,mode=1777",
 		"--tmpfs", "/workspace:rw,nosuid,nodev,exec,size=512m,mode=1777",
 		"--workdir", "/workspace",
-		"--user", "65534:65534",
-		"--cap-drop", "ALL",
-		"--security-opt", "no-new-privileges",
-		"--pids-limit", "256",
-		"--memory", "1g",
-		"--cpus", "1",
-		"-e", "HOME=/tmp",
-		"-e", "TMPDIR=/tmp",
 		"-e", "GOCACHE=/tmp/gocache",
 		"-e", "GOPATH=/tmp/gopath",
 		"-e", "GOMODCACHE=/tmp/gomodcache",
@@ -284,7 +365,7 @@ func (r *Runner) runProject(ctx context.Context, phase string, index int, worksp
 		"-e", "CI=1",
 		"--entrypoint", "sleep",
 		image, "3600",
-	}
+	)
 	setupCtx, cancel := context.WithTimeout(ctx, r.opts.SetupTimeout)
 	defer cancel()
 	if _, err := r.docker(setupCtx, createArgs...); err != nil {
@@ -393,7 +474,14 @@ func (r *Runner) copyWorkspace(ctx context.Context, name, workspace string) erro
 }
 
 func (r *Runner) docker(ctx context.Context, args ...string) (string, error) {
+	return r.dockerWithEnv(ctx, nil, args...)
+}
+
+func (r *Runner) dockerWithEnv(ctx context.Context, extraEnv []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, r.opts.DockerBinary, args...)
+	if len(extraEnv) > 0 {
+		cmd.Env = append(os.Environ(), extraEnv...)
+	}
 	output := newCappedOutput(4096)
 	cmd.Stdout = output
 	cmd.Stderr = output
@@ -463,6 +551,12 @@ func (c *cappedOutput) String() string {
 		value += "\n[output truncated]"
 	}
 	return value
+}
+
+func (c *cappedOutput) Overflow() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.overflow
 }
 
 func (c *cappedOutput) Digest() string {

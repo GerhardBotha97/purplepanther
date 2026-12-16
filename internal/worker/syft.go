@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/purplepanther/purplepanther/internal/sca"
+	"github.com/purplepanther/purplepanther/internal/scanapi"
 )
 
 const syftTimeout = 2 * time.Minute
@@ -70,6 +71,28 @@ func mergeSyftPackages(inventory sca.Inventory, syftPackages []sca.Package) sca.
 }
 
 func (w *worker) enrichInventoryWithSyft(ctx context.Context, log *slog.Logger, inventory sca.Inventory, workspace string) sca.Inventory {
+	mode := strings.ToLower(strings.TrimSpace(w.opts.SyftMode))
+	switch mode {
+	case "disabled":
+		return inventory
+	case "runner":
+		return w.enrichInventoryWithSyftRunner(ctx, log, inventory, workspace)
+	default:
+		return w.enrichInventoryWithSyftLocal(ctx, log, inventory, workspace)
+	}
+}
+
+func addSyftFile(inventory sca.Inventory) sca.Inventory {
+	for _, file := range inventory.Files {
+		if file == "syft.json" {
+			return inventory
+		}
+	}
+	inventory.Files = append(inventory.Files, "syft.json")
+	return inventory
+}
+
+func (w *worker) enrichInventoryWithSyftLocal(ctx context.Context, log *slog.Logger, inventory sca.Inventory, workspace string) sca.Inventory {
 	binary := strings.TrimSpace(w.opts.SyftBinary)
 	if binary == "" {
 		binary = "syft"
@@ -95,15 +118,45 @@ func (w *worker) enrichInventoryWithSyft(ctx context.Context, log *slog.Logger, 
 		return inventory
 	}
 	inventory = mergeSyftPackages(inventory, packages)
-	hasSyft := false
-	for _, file := range inventory.Files {
-		if file == "syft.json" {
-			hasSyft = true
-			break
+	return addSyftFile(inventory)
+}
+
+func (w *worker) enrichInventoryWithSyftRunner(ctx context.Context, log *slog.Logger, inventory sca.Inventory, workspace string) sca.Inventory {
+	if w.opts.ScanRunner == nil {
+		log.Warn("syft runner is not configured")
+		inventory.Limitations = append(inventory.Limitations, "Syft SBOM enrichment failed; lockfile inventory used")
+		return inventory
+	}
+	result, err := w.opts.ScanRunner.ScanSyft(ctx, workspace)
+	if err != nil {
+		log.Warn("syft runner scan unavailable", "error", err)
+		inventory.Limitations = append(inventory.Limitations, "Syft SBOM enrichment failed; lockfile inventory used")
+		return inventory
+	}
+	if result.Outcome != scanapi.OutcomeComplete {
+		fallback := "Syft SBOM enrichment failed; lockfile inventory used"
+		switch result.Outcome {
+		case scanapi.OutcomeTimeout:
+			fallback = "Syft SBOM enrichment timed out; lockfile inventory used"
+		case scanapi.OutcomeIncomplete:
+			fallback = "Syft SBOM enrichment incomplete; lockfile inventory used"
+		}
+		inventory.Limitations = append(inventory.Limitations, fallback)
+		for _, limitation := range result.Limitations {
+			if limitation != "" && limitation != fallback {
+				inventory.Limitations = append(inventory.Limitations, limitation)
+			}
+		}
+	} else {
+		for _, limitation := range result.Limitations {
+			if limitation != "" {
+				inventory.Limitations = append(inventory.Limitations, limitation)
+			}
 		}
 	}
-	if !hasSyft {
-		inventory.Files = append(inventory.Files, "syft.json")
+	if len(result.Packages) > 0 || result.Outcome == scanapi.OutcomeComplete {
+		inventory = mergeSyftPackages(inventory, result.Packages)
+		inventory = addSyftFile(inventory)
 	}
 	return inventory
 }

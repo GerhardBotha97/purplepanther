@@ -1,4 +1,4 @@
-.PHONY: test build web up down migrate eval-mock
+.PHONY: test build web up down migrate eval-mock scanner-images
 
 test:
 	go test ./...
@@ -9,7 +9,11 @@ build:
 web:
 	cd web && npm run build
 
-up:
+scanner-images:
+	docker build --target scanner-betterleaks -t purplepanther-scanner-betterleaks:local .
+	docker build --target scanner-syft -t purplepanther-scanner-syft:local .
+
+up: scanner-images
 	docker compose up --build
 
 down:
