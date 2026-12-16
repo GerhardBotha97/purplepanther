@@ -32,9 +32,25 @@ APIs; verification and scanner concurrency are always separate semaphores.
 | `scan` | `POST /v1/scan`, `POST /v1/scan/secrets`, `POST /v1/scan/sbom` |
 | `all` (default) | both |
 
-`GET /healthz` is always available and reports the active role. Disabled
-endpoints return `404`; enabled endpoints require
+`GET /healthz` is always available and reports the active role. `GET /readyz`
+checks the Docker daemon and required image presence/digest validity for the
+active role. `GET /metrics` exposes Prometheus-format counters/gauges (scan and
+verify totals, duration sums/counts, active pool occupancy, orphan removals).
+Disabled endpoints return `404`; enabled endpoints require
 `Authorization: Bearer <PURPLEPANTHER_RUNNER_TOKEN>`.
+
+The runner supports optional TLS and mTLS on the listener:
+
+- `PURPLEPANTHER_RUNNER_TLS_CERT_FILE` / `PURPLEPANTHER_RUNNER_TLS_KEY_FILE`
+  enable HTTPS with TLS 1.2+.
+- `PURPLEPANTHER_RUNNER_TLS_CLIENT_CA_FILE` additionally requires and
+  verifies client certificates.
+- Worker/client side uses `PURPLEPANTHER_RUNNER_CLIENT_CA_FILE`,
+  `PURPLEPANTHER_RUNNER_CLIENT_CERT_FILE`, and
+  `PURPLEPANTHER_RUNNER_CLIENT_KEY_FILE`.
+- Tokens can be supplied inline or from files via
+  `PURPLEPANTHER_RUNNER_TOKEN_FILE` and
+  `PURPLEPANTHER_SCANNER_RUNNER_TOKEN_FILE` (for Docker/systemd secrets).
 
 ## Internal scan API
 
@@ -84,15 +100,57 @@ Every scanner container is launched with:
 - per-scanner timeout and output byte cap
 - mandatory `docker rm -f` cleanup, including on timeout/error
 
+## Lifecycle, reliability, and observability
+
+- **Retryable infrastructure failures**: image pull/ensure, volume create,
+  helper copy, container create, and container start errors return HTTP `503`
+  with `scanapi.Result{outcome:"error", retryable:true}`. The worker treats the
+  failure as a job error so the durable queue retries with backoff. Scanner
+  tool crashes/output caps remain normalized `error`/`timeout` outcomes so
+  coverage is recorded as incomplete where appropriate.
+- **Orphan reaper**: the runner reaps stale containers/volumes labeled
+  `purplepanther.scan=1` or `purplepanther.verify=1` at startup and periodically
+  (`PURPLEPANTHER_RUNNER_REAP_INTERVAL`, default `10m`), skipping resources
+  active in the current process. Legacy unlabeled `pp-scan-*` volumes are also
+  reaped.
+- **Graceful shutdown**: `SIGINT`/`SIGTERM` drains active handlers up to
+  `PURPLEPANTHER_RUNNER_SHUTDOWN_TIMEOUT` (default `5m`). If drain times out,
+  tracked active containers/volumes are force-removed before exiting.
+- **Readiness**: `GET /readyz` returns `200` only when the Docker daemon is
+  reachable, each configured image for the role is digest-valid, and each image
+  is present locally (pre-pull or first scan ensures presence).
+- **Metrics**: `GET /metrics` emits:
+  - `purplepanther_runner_up{role="..."}`
+  - `purplepanther_runner_active_scans` / `_active_verifications`
+  - `purplepanther_runner_scan_requests_total{scanner,outcome}`
+  - `purplepanther_runner_scan_duration_seconds_sum/count{scanner}`
+  - `purplepanther_runner_verify_requests_total{status}`
+  - `purplepanther_runner_orphans_removed_total`
+- **Scan metadata persistence**: the worker persists each scanner's mode
+  (`local`/`runner`/`disabled`), outcome, `scanner_version`, coverage status,
+  duration (Syft), and limitations into `scan_runs.coverage.scanners.{secrets,syft}`.
+  `GET /api/v1/scan-runs` returns this `coverage` JSON so operators can see
+  which scanner version/mode produced a result and whether coverage was
+  incomplete.
+
+Recommended production alerts: runner `/readyz` failing, Docker daemon
+unreachable, scan timeout/error rate rising, repeated job retries/dead-lettered
+scans, Syft incomplete coverage rate rising, orphan removals increasing, and
+`scan_runs.outcome='incomplete'` spikes.
+
 ## Images and Compose
 
 Dockerfile targets:
 
-- `scanner-betterleaks`: pinned Betterleaks build on a minimal distroless runtime
-- `scanner-syft`: pinned Syft official image (override with `SYFT_IMAGE`,
-  preferably `tag@sha256:...`)
+- `scanner-betterleaks`: Betterleaks `v2.0.2` with version stamped at build,
+  on a digest-pinned distroless runtime
+- `scanner-syft`: digest-pinned Syft `v1.57.2` official image (override with
+  `SYFT_IMAGE`, preferably `tag@sha256:...`)
 - `worker`: production worker without Docker CLI or scanner binaries
 - `worker-dev`: local fallback with Betterleaks and Syft binaries
+- All Dockerfile base images and GitHub Actions in workflows are pinned by
+  digest/commit SHA. `scripts/check-third-party-notices.sh` verifies pins and
+  `THIRD_PARTY_NOTICES.md` coverage.
 
 Compose runs:
 
@@ -109,10 +167,28 @@ development without runner services, build the `worker-dev` target or run the
 worker binary with local binaries and `PURPLEPANTHER_SECRETS_MODE=local`,
 `PURPLEPANTHER_SYFT_MODE=local`.
 
+`compose.prod.yaml` is the production override. It requires explicit
+digest-pinned verification/scanner images and tokens, enforces
+`PURPLEPANTHER_RUNNER_REQUIRE_DIGEST=true`, adds CPU/memory/PID limits and
+rotating JSON logs, mounts `./secrets` into runners for TLS/token files, and
+keeps separate verification/scanner tokens. Example:
+
+```sh
+PURPLEPANTHER_RUNNER_TOKEN=... \
+PURPLEPANTHER_RUNNER_IMAGE_BETTERLEAKS=registry/purplepanther-scanner-betterleaks@sha256:... \
+PURPLEPANTHER_RUNNER_IMAGE_SYFT=registry/purplepanther-scanner-syft@sha256:... \
+PURPLEPANTHER_RUNNER_IMAGE_PYTHON=registry/python@sha256:... \
+PURPLEPANTHER_RUNNER_IMAGE_NODE=registry/node@sha256:... \
+PURPLEPANTHER_RUNNER_IMAGE_GO=registry/go@sha256:... \
+PURPLEPANTHER_RUNNER_IMAGE_RUST=registry/rust@sha256:... \
+docker compose -f compose.yaml -f compose.prod.yaml up -d
+```
+
 Release workflow `release-images` builds `server`, `worker`, `runner`,
-`scanner-betterleaks`, and `scanner-syft`, with SBOM, digest artifact, push,
-and cosign signing options. Production must pin scanner images by digest and
-set `PURPLEPANTHER_RUNNER_REQUIRE_DIGEST=true`.
+`scanner-betterleaks`, and `scanner-syft`, requires SBOM generation for pushed
+releases, validates and publishes per-image digests plus a checksummed
+`image-digests.txt` release manifest, supports cosign signing/verification of
+image digests and the manifest, and uploads local image/digest artifacts.
 
 ## Worker configuration
 
@@ -122,8 +198,11 @@ set `PURPLEPANTHER_RUNNER_REQUIRE_DIGEST=true`.
 | `PURPLEPANTHER_SYFT_MODE` | `local`, `runner`, `disabled` | Same runner-URL default; `disabled` skips SBOM enrichment |
 | `PURPLEPANTHER_RUNNER_URL` | URL | Verification runner URL |
 | `PURPLEPANTHER_SCANNER_RUNNER_URL` | URL | Scanner runner URL; falls back to `RUNNER_URL` |
-| `PURPLEPANTHER_RUNNER_TOKEN` | token | Bearer token; scanner fallback uses the same token |
-| `PURPLEPANTHER_SCANNER_RUNNER_TOKEN` | token | Optional separate scanner token |
+| `PURPLEPANTHER_RUNNER_TOKEN` / `_TOKEN_FILE` | token | Bearer token; scanner fallback uses the same token |
+| `PURPLEPANTHER_SCANNER_RUNNER_TOKEN` / `_TOKEN_FILE` | token | Optional separate scanner token |
+| `PURPLEPANTHER_RUNNER_SHUTDOWN_TIMEOUT` | duration | Graceful drain timeout (default 5m) |
+| `PURPLEPANTHER_RUNNER_REAP_INTERVAL` | duration | Orphan reaper interval (default 10m) |
+| `PURPLEPANTHER_RUNNER_TLS_*` / `PURPLEPANTHER_RUNNER_CLIENT_*` | PEM paths | Optional TLS/mTLS listener and client config |
 | `PURPLEPANTHER_RUNNER_ROLE` | `verify`, `scan`, `all` | Runner role (default `all`) |
 | `PURPLEPANTHER_RUNNER_IMAGE_BETTERLEAKS` | image ref | Scanner container image |
 | `PURPLEPANTHER_RUNNER_IMAGE_SYFT` | image ref | Scanner container image |
@@ -150,6 +229,12 @@ scan is reported as incomplete instead of silently clean.
 - `go test ./internal/worker` covers local vs runner Syft merge parity,
   disabled mode, outage, and timeout/incomplete coverage reporting.
 - `./scripts/scanner-runner-integration.sh` starts `scanner-runner` through
-  Docker Compose with the real scanner images and runs Betterleaks and Syft
-  scans against the demo fixture, checking auth, outcome, normalized output,
-  scanner versions, and redaction.
+  Docker Compose with the real scanner images and runs Betterleaks (filesystem,
+  diff, injected-config), Syft, and concurrent scans against the demo fixture,
+  checking auth/readiness/metrics, redaction, normalization, scanner versions,
+  and read-only/network-none workspace isolation.
+- `./scripts/compose-stack-integration.sh` starts the full Compose stack
+  (PostgreSQL, migrations, server, worker, verification runner, scanner-runner,
+  proxy), triggers a demo scan through worker → scanner-runner, verifies
+  persisted scanner metadata/findings/SBOMs, then stops scanner-runner to prove
+  worker job failure/retry and recovery after the runner returns.

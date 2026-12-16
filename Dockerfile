@@ -1,14 +1,14 @@
 # syntax=docker/dockerfile:1.7
 ARG SYFT_IMAGE=anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a
 
-FROM node:24-alpine AS web
+FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS web
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
 COPY web/ ./
 RUN npm run build
 
-FROM golang:1.27-alpine AS build
+FROM golang:1.27-alpine@sha256:cf40e1b34de12ac6ed54971f02603801f1ae6071e4cf469d34af8b5f7ac5be3b AS build
 ARG VERSION=dev
 ARG COMMIT=unknown
 WORKDIR /src
@@ -20,19 +20,21 @@ RUN CGO_ENABLED=0 go build \
     -ldflags "-s -w -X github.com/purplepanther/purplepanther/internal/version.Version=${VERSION} -X github.com/purplepanther/purplepanther/internal/version.Commit=${COMMIT}" \
     -o /out/purplepanther ./cmd/purplepanther
 
-FROM golang:1.27-alpine AS betterleaks
-ARG BETTERLEAKS_VERSION=v2.0.0-rc.21
-RUN GOBIN=/out go install github.com/betterleaks/betterleaks/v2@${BETTERLEAKS_VERSION}
+FROM golang:1.27-alpine@sha256:cf40e1b34de12ac6ed54971f02603801f1ae6071e4cf469d34af8b5f7ac5be3b AS betterleaks
+ARG BETTERLEAKS_VERSION=v2.0.2
+RUN GOBIN=/out go install \
+    -ldflags "-X github.com/betterleaks/betterleaks/v2/version.Version=${BETTERLEAKS_VERSION} -X github.com/betterleaks/betterleaks/v2/version.DefaultMsg=${BETTERLEAKS_VERSION}" \
+    github.com/betterleaks/betterleaks/v2@${BETTERLEAKS_VERSION}
 
 FROM ${SYFT_IMAGE} AS scanner-syft
 
-FROM gcr.io/distroless/static-debian12:nonroot AS scanner-betterleaks
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab AS scanner-betterleaks
 COPY --from=betterleaks /out/betterleaks /usr/local/bin/betterleaks
 WORKDIR /workspace
 USER 65534:65534
 ENTRYPOINT ["/usr/local/bin/betterleaks"]
 
-FROM gcr.io/distroless/static-debian12:nonroot AS server
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab AS server
 WORKDIR /app
 COPY --from=build /out/purplepanther /usr/local/bin/purplepanther
 COPY --from=web /src/web/dist /app/web
@@ -43,7 +45,7 @@ CMD ["serve"]
 
 # Production worker: no Docker socket, no scanner binaries. Scans are executed
 # by scanner-runner in ephemeral, hardened containers.
-FROM alpine:3.22 AS worker
+FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS worker
 RUN apk add --no-cache ca-certificates tzdata
 COPY --from=build /out/purplepanther /usr/local/bin/purplepanther
 WORKDIR /app
@@ -56,7 +58,7 @@ RUN apk add --no-cache git
 COPY --from=betterleaks /out/betterleaks /usr/local/bin/betterleaks
 COPY --from=scanner-syft /syft /usr/local/bin/syft
 
-FROM alpine:3.22 AS runner
+FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS runner
 RUN apk add --no-cache ca-certificates docker-cli
 COPY --from=build /out/purplepanther /usr/local/bin/purplepanther
 WORKDIR /app

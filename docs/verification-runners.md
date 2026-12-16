@@ -7,8 +7,12 @@ self-hosted `runner` service, not on GitHub Actions or GitLab CI.
 The same `runner` binary also serves isolated scanner endpoints
 (`PURPLEPANTHER_RUNNER_ROLE=scan`); production Compose runs a separate
 `runner` (`verify`) and `scanner-runner` (`scan`) with independent Docker
-daemons and concurrency pools. See
-[scanner-isolation.md](./scanner-isolation.md).
+daemons and concurrency pools. Runner lifecycle controls (`/readyz`,
+`/metrics`, orphan reaping, graceful drain, optional TLS/mTLS, retryable
+infrastructure errors) apply to both roles. See
+[scanner-isolation.md](./scanner-isolation.md),
+[architecture-diagrams.md](./architecture-diagrams.md), and
+[production-runbook.md](./production-runbook.md).
 
 ## Architecture
 

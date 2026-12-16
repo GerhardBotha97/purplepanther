@@ -64,10 +64,34 @@ last=""
 for a in "$@"; do last="$a"; done
 
 case "$1" in
+  info)
+    if [ -n "$FAKE_DOCKER_INFO_FAIL" ]; then
+      echo "docker daemon unavailable" >&2
+      exit 1
+    fi
+    echo "test-docker-27"
+    exit 0
+    ;;
   image)
+    if [ -n "$FAKE_IMAGE_MISSING" ]; then
+      echo "no such image" >&2
+      exit 1
+    fi
     exit 0
     ;;
   pull)
+    exit 0
+    ;;
+  ps)
+    if [ -n "$FAKE_ORPHAN_CONTAINERS" ]; then
+      printf '%s\n' "$FAKE_ORPHAN_CONTAINERS"
+    fi
+    exit 0
+    ;;
+  volume)
+    if [ "$2" = "ls" ] && [ -n "$FAKE_ORPHAN_VOLUMES" ]; then
+      printf '%s\n' "$FAKE_ORPHAN_VOLUMES"
+    fi
     exit 0
     ;;
   create)
@@ -319,6 +343,7 @@ func TestScanSecretsHardeningNormalizationAndNoSecretsLogged(t *testing.T) {
 		"|--cpus|1",
 		"|--user|65534:65534",
 		"|--tmpfs|/tmp:",
+		"|--interactive",
 		"|--mount|type=volume,source=pp-scan-",
 		",target=/workspace,readonly",
 		",target=/config,readonly",

@@ -754,7 +754,30 @@ paths:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Offset'
       responses:
-        '200': { description: Scan runs }
+        '200':
+          description: Scan runs with scanner execution coverage metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  scan_runs:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        repository_id: { type: string, format: uuid }
+                        kind: { type: string }
+                        status: { type: string }
+                        outcome: { type: string }
+                        error: { type: string }
+                        coverage:
+                          type: object
+                          description: Scanner metadata persisted by the worker, including scanners.{secrets,syft}.{mode,outcome,scanner_version,coverage_status,duration_ms,limitations}
+                        started_at: { type: string, format: date-time }
+                        finished_at: { type: string, format: date-time }
+                        created_at: { type: string, format: date-time }
   /api/v1/jobs:
     get:
       tags: [operations]

@@ -67,9 +67,33 @@ working slice and the remaining gaps; it is not a production-readiness claim.
   locally. Scanner containers run no-network, read-only rootfs, non-root,
   cap-drop ALL, no-new-privileges, restricted PID/memory/CPU, read-only
   Docker-volume workspace delivery (no host paths), per-scanner
-  timeout/output caps, digest pinning, and mandatory cleanup. Compose runs separate `runner` (verify) and
-  `scanner-runner` (scan) services; the production worker image has no Docker
-  CLI or scanner binaries. Local `local|runner` modes remain for development.
+  timeout/output caps, digest pinning, and mandatory cleanup. Compose runs
+  separate `runner` (verify) and `scanner-runner` (scan) services; the
+  production worker image has no Docker CLI or scanner binaries. Local
+  `local|runner` modes remain for development.
+- **Runner lifecycle and production hardening**: `/readyz` verifies Docker
+  daemon and required image presence/digest state; `/metrics` exposes scan and
+  verification counters/durations/pool occupancy/orphan removals; startup and
+  periodic orphan reaping skip active resources; graceful shutdown drains and
+  force-cleans tracked containers/volumes on timeout; retryable runner
+  infrastructure failures return HTTP 503 so worker jobs retry via the durable
+  queue; optional TLS/mTLS listener and client config plus token files support
+  hardened deployments.
+- **Production Compose and supply chain**: `compose.prod.yaml` enforces
+  digest-pinned verification/scanner images, separate tokens, resource limits,
+  and rotating logs. Betterleaks is pinned to stable `v2.0.2` with version
+  stamping and Syft to `v1.57.2` by digest; Dockerfile bases are digest-pinned
+  and workflow actions are commit-SHA pinned. `THIRD_PARTY_NOTICES.md` plus
+  `scripts/check-third-party-notices.sh` guard pins/notices. Release workflow
+  validates digests, requires SBOM for pushes, publishes a checksummed digest
+  manifest, and supports cosign signing/verification.
+- **Scanner observability metadata and integration coverage**: worker persists
+  `scan_runs.coverage.scanners.{secrets,syft}` (mode, outcome, version,
+  duration, limitations), surfaced via `GET /api/v1/scan-runs`. Integration
+  scripts exercise real Betterleaks filesystem/diff/config scans, Syft,
+  concurrency, workspace/network isolation, readiness/metrics, full-stack demo
+  scan metadata, and scanner-runner outage retry. Architecture diagrams and
+  process flows are in `docs/architecture-diagrams.md`.
 - Self-hosted **verification runner** flow: worker sends baseline/candidate
   workspaces to the runner, which launches ephemeral non-root, read-only
   toolchain containers for operator-configured tests. Successful verification
@@ -143,24 +167,25 @@ working slice and the remaining gaps; it is not a production-readiness claim.
 
 1. Baseline comparison, new/resolved attribution, and stale-run fencing.
 2. Durable check/comment publication through the outbox with reconciliation.
-3. Ephemeral scanner containers instead of the worker-local Betterleaks process.
-4. Replace the fixture advisory matcher with an atomic OSV generation; add
-   Syft-compatible SBOM ingestion and broader ecosystem coverage.
-5. OIDC sign-in/session cookies, OIDC group mapping, repository membership
+3. Complete OSV generation rollout validation and register the reserved
+   `osv-scanner` executor; broaden ecosystem and license coverage.
+4. OIDC sign-in/session cookies, OIDC group mapping, repository membership
    synchronization, and login rate-limit hardening.
-6. Live-model evaluation run against the versioned corpus, code graph, and
+5. Live-model evaluation run against the versioned corpus, code graph, and
    prompt-injection regression expansion.
-7. Production hardening: secrets management, backup/restore, load tests,
-   security review, release signing, and incident runbooks.
+6. Operational validation: load tests, restore/rotation drills, internal
+   security review, and production host/rootless-Docker deployment of the
+   separate verification/scanner runners.
 
 ## Known limitations
 
 - Full repository scans currently scan the current tree; bounded Git history
   secret scanning and scheduled scans are not wired yet.
-- Scanner containers cover Betterleaks and Syft; OSV-Scanner is reserved as a
-  future scanner id and fits the generic executor/API without wire changes.
-  Compose integration coverage runs real scanner containers via
-  `scripts/scanner-runner-integration.sh`.
+- Scanner containers cover Betterleaks `v2.0.2` and Syft `v1.57.2`;
+  OSV-Scanner is reserved as a future scanner id and fits the generic
+  executor/API without wire changes. Compose integration coverage runs real
+  scanner containers via `scripts/scanner-runner-integration.sh`, and the full
+  stack/outage retry via `scripts/compose-stack-integration.sh`.
 - Ecosystem discovery covers the P0/P1 package managers and additional inputs,
   but inventory extraction is implemented for npm, requirements.txt, Go Modules,
   and Cargo. Deterministic fixed-version remediation exists for those adapters
@@ -173,20 +198,22 @@ working slice and the remaining gaps; it is not a production-readiness claim.
   implemented yet.
 - Check run publication is direct rather than durable through the outbox.
 - AI SAST is advisory and has no live-model release evaluation yet.
-- Production scanner and verification runners mount the Docker socket
-  directly; run each role on a dedicated host or with a restricted/rootless
-  daemon and pin scanner/runner images by digest
-  (`PURPLEPANTHER_RUNNER_REQUIRE_DIGEST=true`). Local development retains
-  local Betterleaks/Syft fallbacks.
+- Production scanner and verification runners still mount a Docker socket
+  (TLS/mTLS, digest enforcement, readiness, reaper, metrics, and
+  `compose.prod.yaml` are implemented); run each role on a dedicated host or
+  with a restricted/rootless daemon, pre-pull pinned images, and keep
+  `PURPLEPANTHER_RUNNER_REQUIRE_DIGEST=true`. Local development retains local
+  Betterleaks/Syft fallbacks. Load/security testing on production-sized hosts
+  remains a release gate.
 - Verification currently gates Fix now remediation candidates; running tests
   as a standalone check on arbitrary engineer PRs is a follow-up. Projects that
   need dependency installation require either pre-populated caches or the
   explicit per-project `network` opt-in.
 - AI SAST has a read-only tool loop and independent verification pass, but no
   live-model evaluation has been run against the release corpus yet.
-- Model API keys are encrypted at rest, but key rotation and re-encryption
-  tooling are not implemented; back up `PURPLEPANTHER_ENCRYPTION_KEY` or
-  `master.key` before rotating.
+- Model API keys are encrypted at rest and `rotate-keys` re-encrypts stored
+  keys, but production rotation/restore drills still need to be rehearsed; back
+  up `PURPLEPANTHER_ENCRYPTION_KEY` or `master.key` and follow the runbook.
 - Fork PRs rely on the base repository exposing the head commit; unreachable
   fork commits fail the scan. Automated fix pull requests are not supported for
   fork PR branches yet.

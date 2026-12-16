@@ -138,10 +138,15 @@ func (r *Runner) handleScanFor(w http.ResponseWriter, req *http.Request, expecte
 	r.log.Info("scanner completed",
 		"scanner", result.Scanner,
 		"outcome", result.Outcome,
+		"retryable", result.Retryable,
 		"duration_ms", result.DurationMS,
 		"findings", len(result.Findings),
 		"packages", len(result.Packages),
 	)
+	if result.Retryable && result.Outcome == scanapi.OutcomeError {
+		writeJSON(w, http.StatusServiceUnavailable, result)
+		return
+	}
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -177,13 +182,20 @@ func makeWorkspaceReadable(root string) error {
 }
 
 // Scan runs one scanner container and returns its normalized result.
-func (r *Runner) Scan(ctx context.Context, spec scanapi.Spec, workspaceDir, configDir string) scanapi.Result {
+func (r *Runner) Scan(ctx context.Context, spec scanapi.Spec, workspaceDir, configDir string) (result scanapi.Result) {
 	start := time.Now()
+	defer func() {
+		result.DurationMS = time.Since(start).Milliseconds()
+		if result.Coverage.Status == "" {
+			result.Coverage.Status = coverageStatusForOutcome(result.Outcome)
+		}
+		r.recordScanMetrics(result)
+	}()
 	originalScanner := scanapi.NormalizeScannerID(spec.Scanner)
 	normalized, err := scanapi.NormalizeSpec(spec)
 	if err != nil {
-		result := scanErrorResult(originalScanner, err.Error())
-		result.DurationMS = time.Since(start).Milliseconds()
+		result = scanErrorResult(originalScanner, err.Error())
+		result.Scanner = originalScanner
 		return result
 	}
 	spec = normalized
@@ -191,12 +203,8 @@ func (r *Runner) Scan(ctx context.Context, spec scanapi.Spec, workspaceDir, conf
 	if configured := r.opts.ScannerTimeouts[spec.Scanner]; configured > 0 {
 		timeout = configured
 	}
-	result := r.runScanner(ctx, spec, workspaceDir, configDir, timeout)
+	result = r.runScanner(ctx, spec, workspaceDir, configDir, timeout)
 	result.Scanner = spec.Scanner
-	result.DurationMS = time.Since(start).Milliseconds()
-	if result.Coverage.Status == "" {
-		result.Coverage.Status = coverageStatusForOutcome(result.Outcome)
-	}
 	return result
 }
 
@@ -216,13 +224,14 @@ func (r *Runner) runScanner(ctx context.Context, spec scanapi.Spec, workspaceDir
 		return scanErrorResult(spec.Scanner, "scanner config is missing")
 	}
 	if err := r.ensureImage(ctx, image); err != nil {
-		return scanErrorResult(spec.Scanner, err.Error())
+		return scanRetryableErrorResult(spec.Scanner, err.Error())
 	}
 
 	configPath := ""
 	if spec.Config != "" {
 		configPath = "/config/" + spec.ConfigName
 	}
+	stdin := executor.stdin(spec)
 	envValues := executor.env(spec)
 	envNames := make([]string, 0, len(envValues))
 	for name := range envValues {
@@ -238,17 +247,21 @@ func (r *Runner) runScanner(ctx context.Context, spec scanapi.Spec, workspaceDir
 	workspaceVolume := name + "-workspace"
 	configVolume := ""
 	setupCtx, cancelSetup := context.WithTimeout(ctx, r.opts.SetupTimeout)
-	if _, err := r.docker(setupCtx, "volume", "create", workspaceVolume); err != nil {
+	volumeLabels := []string{"--label", "purplepanther.scan=1", "--label", "purplepanther.scanner=" + spec.Scanner}
+	if _, err := r.docker(setupCtx, append([]string{"volume", "create"}, append(volumeLabels, workspaceVolume)...)...); err != nil {
 		cancelSetup()
-		return scanErrorResult(spec.Scanner, trimDiagnostic("create scanner workspace volume: "+err.Error()))
+		return scanRetryableErrorResult(spec.Scanner, trimDiagnostic("create scanner workspace volume: "+err.Error()))
 	}
+	r.trackVolume(workspaceVolume)
 	if configPath != "" {
 		configVolume = name + "-config"
-		if _, err := r.docker(setupCtx, "volume", "create", configVolume); err != nil {
+		if _, err := r.docker(setupCtx, append([]string{"volume", "create"}, append(volumeLabels, configVolume)...)...); err != nil {
 			_, _ = r.docker(setupCtx, "volume", "rm", "-f", workspaceVolume)
+			r.untrackVolume(workspaceVolume)
 			cancelSetup()
-			return scanErrorResult(spec.Scanner, trimDiagnostic("create scanner config volume: "+err.Error()))
+			return scanRetryableErrorResult(spec.Scanner, trimDiagnostic("create scanner config volume: "+err.Error()))
 		}
+		r.trackVolume(configVolume)
 	}
 	copyName := name + "-copy"
 	defer func() {
@@ -259,6 +272,12 @@ func (r *Runner) runScanner(ctx context.Context, spec scanapi.Spec, workspaceDir
 		_, _ = r.docker(cleanupCtx, "volume", "rm", "-f", workspaceVolume)
 		if configVolume != "" {
 			_, _ = r.docker(cleanupCtx, "volume", "rm", "-f", configVolume)
+		}
+		r.untrackContainer(copyName)
+		r.untrackContainer(name)
+		r.untrackVolume(workspaceVolume)
+		if configVolume != "" {
+			r.untrackVolume(configVolume)
 		}
 	}()
 
@@ -277,22 +296,24 @@ func (r *Runner) runScanner(ctx context.Context, spec scanapi.Spec, workspaceDir
 	copyArgs = append(copyArgs, "--entrypoint", "/bin/true", image)
 	if _, err := r.docker(setupCtx, copyArgs...); err != nil {
 		cancelSetup()
-		return scanErrorResult(spec.Scanner, trimDiagnostic("prepare scanner workspace volume: "+err.Error()))
+		return scanRetryableErrorResult(spec.Scanner, trimDiagnostic("prepare scanner workspace volume: "+err.Error()))
 	}
+	r.trackContainer(copyName)
 	if _, err := r.docker(setupCtx, "cp", workspaceDir+"/.", copyName+":/workspace"); err != nil {
 		cancelSetup()
-		return scanErrorResult(spec.Scanner, trimDiagnostic("copy scanner workspace: "+err.Error()))
+		return scanRetryableErrorResult(spec.Scanner, trimDiagnostic("copy scanner workspace: "+err.Error()))
 	}
 	if configPath != "" {
 		if _, err := r.docker(setupCtx, "cp", configDir+"/.", copyName+":/config"); err != nil {
 			cancelSetup()
-			return scanErrorResult(spec.Scanner, trimDiagnostic("copy scanner config: "+err.Error()))
+			return scanRetryableErrorResult(spec.Scanner, trimDiagnostic("copy scanner config: "+err.Error()))
 		}
 	}
 	if _, err := r.docker(setupCtx, "rm", "-f", copyName); err != nil {
 		cancelSetup()
-		return scanErrorResult(spec.Scanner, trimDiagnostic("remove scanner copy helper: "+err.Error()))
+		return scanRetryableErrorResult(spec.Scanner, trimDiagnostic("remove scanner copy helper: "+err.Error()))
 	}
+	r.untrackContainer(copyName)
 
 	createArgs := containerHardeningArgs(name)
 	createArgs = append(createArgs,
@@ -302,6 +323,9 @@ func (r *Runner) runScanner(ctx context.Context, spec scanapi.Spec, workspaceDir
 		"--workdir", "/workspace",
 		"-e", "NO_COLOR=1",
 	)
+	if stdin != "" {
+		createArgs = append(createArgs, "--interactive")
+	}
 	// Pass non-secret environment values by name so Docker reads them from the
 	// CLI environment rather than exposing them in the recorded argument list.
 	for _, envName := range envNames {
@@ -321,13 +345,13 @@ func (r *Runner) runScanner(ctx context.Context, spec scanapi.Spec, workspaceDir
 	_, err := r.dockerWithEnv(setupCtx, extraEnv, createArgs...)
 	if err != nil {
 		cancelSetup()
-		return scanErrorResult(spec.Scanner, trimDiagnostic("create scanner container: "+err.Error()))
+		return scanRetryableErrorResult(spec.Scanner, trimDiagnostic("create scanner container: "+err.Error()))
 	}
+	r.trackContainer(name)
 	cancelSetup()
 
 	scanCtx, cancelScan := context.WithTimeout(ctx, timeout)
 	defer cancelScan()
-	stdin := executor.stdin(spec)
 	startArgs := []string{"start", "-a"}
 	if stdin != "" {
 		startArgs = append(startArgs, "-i")
@@ -358,7 +382,7 @@ func (r *Runner) runScanner(ctx context.Context, spec scanapi.Spec, workspaceDir
 			if message == "" {
 				message = runErr.Error()
 			}
-			return scanErrorResult(spec.Scanner, trimDiagnostic("start scanner container: "+message))
+			return scanRetryableErrorResult(spec.Scanner, trimDiagnostic("start scanner container: "+message))
 		}
 	}
 	if stdout.Overflow() {
@@ -526,6 +550,14 @@ func syftVersion(stdout string) string {
 }
 
 func scanErrorResult(scannerID, message string) scanapi.Result {
+	return scanErrorResultWithRetry(scannerID, message, false)
+}
+
+func scanRetryableErrorResult(scannerID, message string) scanapi.Result {
+	return scanErrorResultWithRetry(scannerID, message, true)
+}
+
+func scanErrorResultWithRetry(scannerID, message string, retryable bool) scanapi.Result {
 	message = trimDiagnostic(message)
 	return scanapi.Result{
 		Scanner:     scannerID,
@@ -533,6 +565,7 @@ func scanErrorResult(scannerID, message string) scanapi.Result {
 		Coverage:    scanner.Coverage{Status: "error", Warnings: []string{message}},
 		Limitations: []string{message},
 		Diagnostics: []string{message},
+		Retryable:   retryable,
 	}
 }
 

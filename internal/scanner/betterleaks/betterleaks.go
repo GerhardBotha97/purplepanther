@@ -177,6 +177,7 @@ func ParseReport(data []byte, workspaceRoot string) (ParsedReport, error) {
 			},
 		})
 	}
+	result.ScannerVersion = report.Scan.BetterleaksVersion
 	return ParsedReport{Result: result, ScannerVersion: report.Scan.BetterleaksVersion}, nil
 }
 

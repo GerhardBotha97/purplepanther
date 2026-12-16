@@ -29,7 +29,9 @@ generation, and license policy in one review and findings workflow.
   automated or manual remediation outcome.
 
 The authoritative product plan is [plan.md](./plan.md). Architecture and trust
-boundaries are in [docs/architecture.md](./docs/architecture.md), the AI SAST
+boundaries are in [docs/architecture.md](./docs/architecture.md), architecture
+diagrams and process flows are in
+[docs/architecture-diagrams.md](./docs/architecture-diagrams.md), the AI SAST
 harness is documented in [docs/ai-sast.md](./docs/ai-sast.md), GitHub App
 setup is in [docs/github-app.md](./docs/github-app.md), scanner container
 isolation is in [docs/scanner-isolation.md](./docs/scanner-isolation.md),
@@ -106,10 +108,19 @@ npm run dev
 ```
 
 Run the scanner-runner Compose integration test (real Betterleaks and Syft
-containers):
+containers) and the full-stack worker/runner/outage-retry integration test:
 
 ```sh
 ./scripts/scanner-runner-integration.sh
+./scripts/compose-stack-integration.sh
+```
+
+For production, use the hardening override which enforces digest-pinned images,
+separate runner tokens, resource limits, and rotating logs:
+
+```sh
+docker compose -f compose.yaml -f compose.prod.yaml config --quiet
+# provide required image/token env vars; see docs/production-runbook.md
 ```
 
 Run the AI SAST harness without a model:

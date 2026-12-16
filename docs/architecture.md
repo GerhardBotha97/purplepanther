@@ -17,7 +17,8 @@
 
 1. **GitHub to PurplePanther.** Webhook signatures are verified before a delivery is
    recorded. Repository content is untrusted and is fetched with a short-lived,
-   repository-scoped installation token.
+   repository-scoped installation token. Production runner links support
+   bearer-token auth and optional TLS/mTLS.
 2. **Worker to runner.** The worker never mounts the Docker socket. It sends
    bounded workspace archives and scan specs over an authenticated internal
    link to the verification or scanner runner. Scanner containers never receive
@@ -58,8 +59,14 @@ SAST blocking requires explicit policy opt-in after evaluation.
 
 The PostgreSQL job queue is the scheduler. Compose runs long-lived services;
 the scanner runner creates one ephemeral scanner container per scan request
-with network disabled, a read-only workspace mount, and image digest
-enforcement in production. See [scanner-isolation.md](./scanner-isolation.md).
+with network disabled, a read-only volume workspace, and image digest
+enforcement in production. Runner lifecycle controls include `/readyz`,
+`/metrics`, orphan reaping, graceful drain/forced cleanup, optional TLS/mTLS,
+and retryable infrastructure error classification. Full diagrams and process
+flows are in [architecture-diagrams.md](./architecture-diagrams.md); scanner
+details are in [scanner-isolation.md](./scanner-isolation.md). Production
+Compose uses [compose.prod.yaml](../compose.prod.yaml) and the
+[production runbook](./production-runbook.md).
 
 ## Deliberate limits in the first implementation
 

@@ -13,6 +13,11 @@
 
 ## Secret rotation
 
+- **Runner tokens**: rotate verification/scanner tokens independently by
+  updating env/file secrets or `./secrets/runner_token` files and restarting the
+  corresponding runner and worker; use the file-based envs with Docker/systemd
+  secrets rather than command-line arguments. For TLS/mTLS, rotate certificates
+  by replacing mounted PEM files and restarting the runner/worker clients.
 - **Model provider API keys**: replace in Settings; encrypted values are
   re-encrypted with the active encryption key on write.
 - **Database/session credentials**: rotate the Postgres password, restart
@@ -46,17 +51,38 @@
   Worker defaults to `PURPLEPANTHER_SECRETS_MODE=runner` and
   `PURPLEPANTHER_SYFT_MODE=runner` in Compose; local development falls back to
   `local` when no runner URL is configured.
+- **Production Compose override**: use `compose.prod.yaml` together with
+  `compose.yaml`. It requires explicit digest-pinned verification/scanner images
+  and runner tokens, enforces `PURPLEPANTHER_RUNNER_REQUIRE_DIGEST=true`, adds
+  resource limits and rotating logs, mounts `./secrets` into the runners for
+  TLS/token files, and keeps separate verification/scanner tokens.
+  ```sh
+  PURPLEPANTHER_RUNNER_TOKEN=... \
+  PURPLEPANTHER_RUNNER_IMAGE_BETTERLEAKS=registry/purplepanther-scanner-betterleaks@sha256:... \
+  PURPLEPANTHER_RUNNER_IMAGE_SYFT=registry/purplepanther-scanner-syft@sha256:... \
+  PURPLEPANTHER_RUNNER_IMAGE_PYTHON=registry/python@sha256:... \
+  PURPLEPANTHER_RUNNER_IMAGE_NODE=registry/node@sha256:... \
+  PURPLEPANTHER_RUNNER_IMAGE_GO=registry/go@sha256:... \
+  PURPLEPANTHER_RUNNER_IMAGE_RUST=registry/rust@sha256:... \
+  docker compose -f compose.yaml -f compose.prod.yaml up -d --build
+  ```
+- **Secret files**: `PURPLEPANTHER_RUNNER_TOKEN_FILE` and
+  `PURPLEPANTHER_SCANNER_RUNNER_TOKEN_FILE` load trimmed bearer tokens from
+  mounted files when inline token envs are empty.
 
 ## Verification and scanner runners
 
 - Run each runner role on a dedicated host or with a restricted/rootless Docker
   daemon; it mounts the Docker socket and must not share a host with the public
   control plane proxy. The production worker image contains no Docker CLI and
-  no scanner binaries and must never receive the Docker socket.
+  no scanner binaries and must never receive the Docker socket. Scanner and
+  verification runners should not share a Docker daemon in production.
 - Set `PURPLEPANTHER_RUNNER_REQUIRE_DIGEST=true` in production and configure
-  `PURPLEPANTHER_RUNNER_IMAGE_*` and `PURPLEPANTHER_RUNNER_IMAGE_BETTERLEAKS` /
-  `PURPLEPANTHER_RUNNER_IMAGE_SYFT` as `image@sha256:<digest>` references.
-  Scanner image digests are built and signed by the release workflow matrix.
+  all `PURPLEPANTHER_RUNNER_IMAGE_*` and scanner image envs as
+  `image@sha256:<digest>` references. Pre-pull images on each runner host;
+  `GET /readyz` fails until the daemon is reachable and required images are
+  present/digest-valid. `GET /metrics` exposes runner counters/durations/pool
+  occupancy/orphan-removal totals.
 - Verification containers run read-only, non-root, cap-drop ALL,
   no-new-privileges, and network-disabled unless a project explicitly opts in.
 - Scanner containers always run `--network none`, read-only rootfs, non-root,
@@ -64,8 +90,29 @@
   read-only Docker volume (no host bind paths), tmpfs `/tmp`, PID/memory/CPU
   limits, per-scanner timeout, and output byte caps. A copy helper populates
   the volumes before start and all containers/volumes are removed on exit.
-- Worker runner outages fail scans for durable job-queue retry; Syft
-  timeout/error results mark supply-chain coverage incomplete.
+- Runner orphan reaping runs at startup and every
+  `PURPLEPANTHER_RUNNER_REAP_INTERVAL` (default 10m), removing stale labeled
+  containers/volumes while skipping active in-process resources. Graceful
+  shutdown drains handlers for `PURPLEPANTHER_RUNNER_SHUTDOWN_TIMEOUT` (default
+  5m) then force-removes tracked active containers/volumes.
+- Retryable runner infrastructure failures (image pull/volume/copy/create/start)
+  return HTTP 503 and fail the worker job so the durable queue retries with
+  backoff. Scanner tool timeouts/errors remain normalized outcomes; secrets
+  incomplete outcomes and Syft timeout/error/incomplete outcomes mark coverage
+  incomplete. `scan_runs.coverage.scanners` records mode/outcome/version/
+  duration/limitations and is exposed by `GET /api/v1/scan-runs`.
+- **TLS/mTLS**: the runner supports TLS 1.2+ with optional client certificate
+  verification. Configure server files via
+  `PURPLEPANTHER_RUNNER_TLS_CERT_FILE`, `PURPLEPANTHER_RUNNER_TLS_KEY_FILE`,
+  and `PURPLEPANTHER_RUNNER_TLS_CLIENT_CA_FILE`; configure worker/client trust
+  and client certificates via `PURPLEPANTHER_RUNNER_CLIENT_CA_FILE`,
+  `PURPLEPANTHER_RUNNER_CLIENT_CERT_FILE`, and
+  `PURPLEPANTHER_RUNNER_CLIENT_KEY_FILE`. Prefer TLS/mTLS or a trusted private
+  network for cross-host runner traffic.
+- **Alerts**: page on `/readyz` failure, Docker daemon unreachable, repeated
+  dead-lettered scan jobs, rising scan timeout/error rate, increasing
+  incomplete coverage, and orphan-removal spikes. Full-stack integration also
+  proves worker retry across a scanner-runner outage.
 
 ## Incident response
 
@@ -92,9 +139,20 @@ webhook for the incident channel (and any scan-event channels) before go-live.
 
 ## Release checklist
 
-- `go test ./...`, `go vet ./...`, `npm ci && npm run build` (and e2e checks).
-- Build images from the signed/tagged commit, generate image SBOMs, publish
-  checksums, and sign images with cosign or equivalent.
+- `go test ./...`, `go vet ./...`, `npm ci && npm run build`, Compose config
+  validation (including `compose.prod.yaml`), and both integration scripts
+  (`scripts/scanner-runner-integration.sh` and
+  `scripts/compose-stack-integration.sh`).
+- `./scripts/check-third-party-notices.sh` verifies Dockerfile base/scanner
+  pins match `THIRD_PARTY_NOTICES.md`, workflow actions are pinned by commit
+  SHA, and `compose.prod.yaml` enforces digest requirements.
+- Build images from the signed/tagged commit through the release workflow:
+  SBOM generation is required when pushing, every image digest is validated and
+  uploaded, the release manifest (`image-digests.txt` + sha256sum) is published,
+  and cosign signing/verification can cover both image digests and the manifest.
 - Confirm no development auth or example passwords are enabled, TLS terminates
-  at the proxy, and only the proxy port is published.
-- Select and ship the application license/NOTICE before distributing binaries.
+  at the proxy (and preferably mTLS/private networking on runner links), only
+  the proxy port is published, runners use dedicated/rootless Docker daemons,
+  and `PURPLEPANTHER_RUNNER_REQUIRE_DIGEST=true`.
+- Select and ship the application license/NOTICE and full upstream license
+  texts before distributing binaries.

@@ -39,11 +39,12 @@ type Coverage struct {
 
 // Result is the normalized output of a deterministic analyzer.
 type Result struct {
-	Outcome     Outcome           `json:"outcome"`
-	Findings    []Finding         `json:"findings"`
-	Coverage    Coverage          `json:"coverage"`
-	Diagnostics []string          `json:"diagnostics,omitempty"`
-	Artifacts   map[string][]byte `json:"-"`
+	Outcome        Outcome           `json:"outcome"`
+	Findings       []Finding         `json:"findings"`
+	Coverage       Coverage          `json:"coverage"`
+	Diagnostics    []string          `json:"diagnostics,omitempty"`
+	ScannerVersion string            `json:"scanner_version,omitempty"`
+	Artifacts      map[string][]byte `json:"-"`
 }
 
 // Request is the trusted input to a deterministic analyzer.

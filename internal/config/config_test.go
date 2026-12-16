@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -24,6 +26,18 @@ func clearConfigEnv(t *testing.T) {
 		"PURPLEPANTHER_RUNNER_REQUIRE_DIGEST",
 		"PURPLEPANTHER_RUNNER_CONCURRENCY",
 		"PURPLEPANTHER_RUNNER_COMMAND_TIMEOUT",
+		"PURPLEPANTHER_RUNNER_TOKEN",
+		"PURPLEPANTHER_RUNNER_TOKEN_FILE",
+		"PURPLEPANTHER_SCANNER_RUNNER_TOKEN",
+		"PURPLEPANTHER_SCANNER_RUNNER_TOKEN_FILE",
+		"PURPLEPANTHER_RUNNER_SHUTDOWN_TIMEOUT",
+		"PURPLEPANTHER_RUNNER_REAP_INTERVAL",
+		"PURPLEPANTHER_RUNNER_TLS_CERT_FILE",
+		"PURPLEPANTHER_RUNNER_TLS_KEY_FILE",
+		"PURPLEPANTHER_RUNNER_TLS_CLIENT_CA_FILE",
+		"PURPLEPANTHER_RUNNER_CLIENT_CA_FILE",
+		"PURPLEPANTHER_RUNNER_CLIENT_CERT_FILE",
+		"PURPLEPANTHER_RUNNER_CLIENT_KEY_FILE",
 	} {
 		t.Setenv(key, "")
 	}
@@ -84,6 +98,63 @@ func TestLoadRunnerDefaultsAndExplicitSwitches(t *testing.T) {
 	}
 	if !cfg.RunnerRequireDigest {
 		t.Fatal("require digest not loaded")
+	}
+}
+
+func TestLoadRunnerLifecycleTLSAndTokenFiles(t *testing.T) {
+	clearConfigEnv(t)
+	dir := t.TempDir()
+	runnerToken := dir + "/runner-token"
+	scannerToken := dir + "/scanner-token"
+	if err := os.WriteFile(runnerToken, []byte("runner-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(scannerToken, []byte("scanner-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PURPLEPANTHER_RUNNER_TOKEN_FILE", runnerToken)
+	t.Setenv("PURPLEPANTHER_SCANNER_RUNNER_TOKEN_FILE", scannerToken)
+	t.Setenv("PURPLEPANTHER_RUNNER_SHUTDOWN_TIMEOUT", "3m")
+	t.Setenv("PURPLEPANTHER_RUNNER_REAP_INTERVAL", "30s")
+	t.Setenv("PURPLEPANTHER_RUNNER_TLS_CERT_FILE", "/run/secrets/server.crt")
+	t.Setenv("PURPLEPANTHER_RUNNER_TLS_KEY_FILE", "/run/secrets/server.key")
+	t.Setenv("PURPLEPANTHER_RUNNER_TLS_CLIENT_CA_FILE", "/run/secrets/ca.crt")
+	t.Setenv("PURPLEPANTHER_RUNNER_CLIENT_CA_FILE", "/run/secrets/ca.crt")
+	t.Setenv("PURPLEPANTHER_RUNNER_CLIENT_CERT_FILE", "/run/secrets/client.crt")
+	t.Setenv("PURPLEPANTHER_RUNNER_CLIENT_KEY_FILE", "/run/secrets/client.key")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.RunnerToken != "runner-secret" || cfg.ScannerRunnerToken != "scanner-secret" {
+		t.Fatalf("token files not loaded: %q/%q", cfg.RunnerToken, cfg.ScannerRunnerToken)
+	}
+	if cfg.RunnerShutdownTimeout != 3*time.Minute || cfg.RunnerReapInterval != 30*time.Second {
+		t.Fatalf("lifecycle durations = %s/%s", cfg.RunnerShutdownTimeout, cfg.RunnerReapInterval)
+	}
+	if cfg.RunnerTLSCertFile != "/run/secrets/server.crt" || cfg.RunnerTLSKeyFile != "/run/secrets/server.key" || cfg.RunnerTLSClientCAFile != "/run/secrets/ca.crt" {
+		t.Fatalf("server TLS config not loaded: %+v", cfg)
+	}
+	if cfg.RunnerClientCAFile != "/run/secrets/ca.crt" || cfg.RunnerClientCertFile != "/run/secrets/client.crt" || cfg.RunnerClientKeyFile != "/run/secrets/client.key" {
+		t.Fatalf("client TLS config not loaded: %+v", cfg)
+	}
+}
+
+func TestLoadRejectsEmptyOrMissingTokenFile(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("PURPLEPANTHER_RUNNER_TOKEN_FILE", filepath.Join(t.TempDir(), "missing"))
+	if _, err := Load(); err == nil {
+		t.Fatal("missing token file should fail")
+	}
+	dir := t.TempDir()
+	empty := filepath.Join(dir, "empty")
+	if err := os.WriteFile(empty, []byte(" \n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	clearConfigEnv(t)
+	t.Setenv("PURPLEPANTHER_RUNNER_TOKEN_FILE", empty)
+	if _, err := Load(); err == nil {
+		t.Fatal("empty token file should fail")
 	}
 }
 

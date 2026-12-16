@@ -183,6 +183,10 @@ func runWorker(cfg config.Config, log *slog.Logger) error {
 	if scannerToken == "" {
 		scannerToken = cfg.RunnerToken
 	}
+	clientTLS, err := buildRunnerClientTLSConfig(cfg)
+	if err != nil {
+		return err
+	}
 	var scanClient *scanremote.Client
 	if cfg.SecretsMode == "runner" || cfg.SyftMode == "runner" {
 		if scannerURL == "" {
@@ -196,6 +200,7 @@ func runWorker(cfg config.Config, log *slog.Logger) error {
 			scanTimeout = cfg.RunnerScanTimeout + 2*time.Minute
 		}
 		scanClient = scanremote.NewClient(scannerURL, scannerToken, scanTimeout)
+		scanClient.HTTP = newRunnerHTTPClient(clientTLS, scanTimeout)
 	}
 
 	secretsAdapter := scanner.Adapter(betterleaks.New(cfg.BetterleaksBinary))
@@ -206,6 +211,7 @@ func runWorker(cfg config.Config, log *slog.Logger) error {
 		SecretBox:    box,
 		GitHub:       gh,
 		Secrets:      secretsAdapter,
+		SecretsMode:  cfg.SecretsMode,
 		SyftBinary:   cfg.SyftBinary,
 		SyftMode:     cfg.SyftMode,
 		ScanRunner:   scanClient,
@@ -233,7 +239,9 @@ func runWorker(cfg config.Config, log *slog.Logger) error {
 		if cfg.RunnerToken == "" {
 			log.Warn("verification runner URL is configured without PURPLEPANTHER_RUNNER_TOKEN")
 		}
-		opts.Verifier = verify.NewClient(cfg.RunnerURL, cfg.RunnerToken, 10*time.Minute)
+		verifier := verify.NewClient(cfg.RunnerURL, cfg.RunnerToken, 10*time.Minute)
+		verifier.HTTP = newRunnerHTTPClient(clientTLS, 10*time.Minute)
+		opts.Verifier = verifier
 	}
 	if cfg.AIEnabled() {
 		provider, err := aisast.NewProvider(cfg.AIProvider, cfg.AIBaseURL, cfg.AIAPIKey, cfg.AIModel, cfg.AITimeout)
@@ -254,6 +262,10 @@ func runRunner(cfg config.Config, log *slog.Logger) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	serverTLS, mtls, err := buildRunnerServerTLSConfig(cfg)
+	if err != nil {
+		return err
+	}
 	role := runner.NormalizeRole(cfg.RunnerRole)
 	r := runner.New(runner.Options{
 		Token:  cfg.RunnerToken,
@@ -280,6 +292,15 @@ func runRunner(cfg config.Config, log *slog.Logger) error {
 		ScanTimeout:        cfg.RunnerScanTimeout,
 		MaxScanOutputBytes: cfg.RunnerScanMaxOutputBytes,
 	})
+	reapCtx, cancelReap := context.WithTimeout(ctx, 2*time.Minute)
+	if removed, err := r.ReapOrphans(reapCtx); err != nil {
+		log.Warn("startup orphan cleanup incomplete", "removed", removed, "error", err)
+	} else if removed > 0 {
+		log.Info("startup orphan cleanup complete", "removed", removed)
+	}
+	cancelReap()
+	go runRunnerReaper(ctx, r, cfg.RunnerReapInterval, log)
+
 	srv := &http.Server{
 		Addr:              cfg.RunnerAddr,
 		Handler:           r.Handler(),
@@ -287,18 +308,32 @@ func runRunner(cfg config.Config, log *slog.Logger) error {
 		ReadTimeout:       10 * time.Minute,
 		WriteTimeout:      10 * time.Minute,
 		IdleTimeout:       2 * time.Minute,
+		TLSConfig:         serverTLS,
 	}
 	errCh := make(chan error, 1)
 	go func() {
-		log.Info("runner listening", "addr", cfg.RunnerAddr, "role", role)
+		log.Info("runner listening", "addr", cfg.RunnerAddr, "role", role, "tls", serverTLS != nil, "mtls", mtls)
+		if serverTLS != nil {
+			errCh <- srv.ListenAndServeTLS("", "")
+			return
+		}
 		errCh <- srv.ListenAndServe()
 	}()
 	select {
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := srv.Shutdown(shutdownCtx); err != nil {
-			return fmt.Errorf("shutdown runner: %w", err)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.RunnerShutdownTimeout)
+		shutdownErr := srv.Shutdown(shutdownCtx)
+		cancel()
+		if shutdownErr != nil {
+			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 60*time.Second)
+			removed, cleanupErr := r.CleanupActive(cleanupCtx)
+			cleanupCancel()
+			if cleanupErr != nil {
+				log.Warn("forced runner cleanup incomplete", "removed", removed, "error", cleanupErr)
+			} else if removed > 0 {
+				log.Info("forced runner cleanup complete", "removed", removed)
+			}
+			return fmt.Errorf("shutdown runner: %w", shutdownErr)
 		}
 		return nil
 	case err := <-errCh:
@@ -306,6 +341,29 @@ func runRunner(cfg config.Config, log *slog.Logger) error {
 			return nil
 		}
 		return err
+	}
+}
+
+func runRunnerReaper(ctx context.Context, r *runner.Runner, interval time.Duration, log *slog.Logger) {
+	if interval <= 0 {
+		interval = 10 * time.Minute
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			reapCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			removed, err := r.ReapOrphans(reapCtx)
+			cancel()
+			if err != nil {
+				log.Warn("runner orphan cleanup incomplete", "removed", removed, "error", err)
+			} else if removed > 0 {
+				log.Info("runner orphan cleanup complete", "removed", removed)
+			}
+		}
 	}
 }
 

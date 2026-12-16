@@ -11,8 +11,8 @@ jobs:
   go:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
           cache: true
@@ -25,8 +25,8 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
@@ -51,8 +51,8 @@ jobs:
           --health-timeout 5s
           --health-retries 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
           cache: true
@@ -63,12 +63,34 @@ jobs:
   compose:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: docker compose config --quiet
+      - run: docker compose -f compose.yaml -f compose.prod.yaml config --quiet
+        env:
+          PURPLEPANTHER_RUNNER_TOKEN: test-runner-token
+          PURPLEPANTHER_RUNNER_IMAGE_BETTERLEAKS: registry.example/purplepanther-scanner-betterleaks@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          PURPLEPANTHER_RUNNER_IMAGE_SYFT: registry.example/purplepanther-scanner-syft@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          PURPLEPANTHER_RUNNER_IMAGE_PYTHON: registry.example/python@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          PURPLEPANTHER_RUNNER_IMAGE_NODE: registry.example/node@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          PURPLEPANTHER_RUNNER_IMAGE_GO: registry.example/go@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          PURPLEPANTHER_RUNNER_IMAGE_RUST: registry.example/rust@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+
+  supply-chain:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: ./scripts/check-third-party-notices.sh
 
   scanner-integration:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: ./scripts/scanner-runner-integration.sh
+
+  stack-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: ./scripts/compose-stack-integration.sh

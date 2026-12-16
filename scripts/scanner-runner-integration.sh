@@ -20,6 +20,8 @@ port="${PURPLEPANTHER_SCANNER_TEST_PORT:-18090}"
 token="${PURPLEPANTHER_SCANNER_TEST_TOKEN:-scanner-integration-token}"
 betterleaks_image="${PURPLEPANTHER_RUNNER_IMAGE_BETTERLEAKS:-purplepanther-scanner-betterleaks:local}"
 syft_image="${PURPLEPANTHER_RUNNER_IMAGE_SYFT:-purplepanther-scanner-syft:local}"
+alpine_image="alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f"
+raw_canary="ghp_aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dE3fG5"
 
 export PURPLEPANTHER_SCANNER_TEST_PORT="$port"
 export PURPLEPANTHER_RUNNER_TOKEN="$token"
@@ -29,6 +31,7 @@ export PURPLEPANTHER_RUNNER_IMAGE_SYFT="$syft_image"
 work="$(mktemp -d "${TMPDIR:-/tmp}/purplepanther-scan-it.XXXXXX")"
 cleanup() {
   docker compose -f compose.yaml -f scripts/compose.scan-test.yaml down --remove-orphans >/dev/null 2>&1 || true
+  docker volume rm -f pp-scan-it-hardening >/dev/null 2>&1 || true
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -54,6 +57,9 @@ if [ "$healthy" -ne 1 ]; then
   exit 1
 fi
 
+curl -fsS "http://127.0.0.1:${port}/readyz" >/dev/null
+curl -fsS "http://127.0.0.1:${port}/metrics" >/dev/null
+
 unauthorized="$(curl -sS -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:${port}/v1/scan")"
 if [ "$unauthorized" != "401" ]; then
   echo "expected unauthenticated scan to return 401, got ${unauthorized}" >&2
@@ -65,27 +71,105 @@ fi
 cp -R demo/repo "$work/workspace"
 tar -C "$work" -czf "$work/workspace.tar.gz" workspace
 
-echo "Running Betterleaks through scanner-runner..."
-curl -fsS \
-  -H "Authorization: Bearer ${token}" \
-  -F 'spec={"scanner":"betterleaks","mode":"filesystem"}' \
-  -F "workspace=@${work}/workspace.tar.gz;filename=workspace.tar.gz" \
-  "http://127.0.0.1:${port}/v1/scan/secrets" > "${work}/secrets.json"
+scan() {
+  local endpoint="$1" spec_file="$2" output_file="$3"
+  curl -fsS \
+    -H "Authorization: Bearer ${token}" \
+    -F "spec=<${spec_file}" \
+    -F "workspace=@${work}/workspace.tar.gz;filename=workspace.tar.gz" \
+    "http://127.0.0.1:${port}${endpoint}" > "$output_file"
+}
 
-echo "Running Syft through scanner-runner..."
-curl -fsS \
-  -H "Authorization: Bearer ${token}" \
-  -F 'spec={"scanner":"syft"}' \
-  -F "workspace=@${work}/workspace.tar.gz;filename=workspace.tar.gz" \
-  "http://127.0.0.1:${port}/v1/scan" > "${work}/sbom.json"
+echo "Running Betterleaks filesystem scan through scanner-runner..."
+printf '%s' '{"scanner":"betterleaks","mode":"filesystem"}' > "$work/secrets-spec.json"
+scan "/v1/scan/secrets" "$work/secrets-spec.json" "$work/secrets.json"
 
-python3 - "$work/secrets.json" "$work/sbom.json" <<'PY'
+echo "Running Syft scan through scanner-runner..."
+printf '%s' '{"scanner":"syft"}' > "$work/sbom-spec.json"
+scan "/v1/scan" "$work/sbom-spec.json" "$work/sbom.json"
+
+echo "Running Betterleaks diff-mode scan through scanner-runner..."
+cat > "$work/patch.diff" <<'PATCH'
+diff --git a/config.txt b/config.txt
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/config.txt
+@@ -0,0 +1,2 @@
++hello
++token = "ghp_aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dE3fG5"
+PATCH
+python3 - "$work/patch.diff" "$work/diff-spec.json" <<'PY'
 import json
 import sys
+with open(sys.argv[1]) as f:
+    diff = f.read()
+with open(sys.argv[2], "w") as f:
+    json.dump({"scanner": "betterleaks", "mode": "diff", "diff": diff}, f)
+PY
+scan "/v1/scan/secrets" "$work/diff-spec.json" "$work/diff.json"
 
-with open(sys.argv[1], "rb") as f:
-    secrets_raw = f.read()
-secrets = json.loads(secrets_raw)
+echo "Running Betterleaks with injected scanner config..."
+docker run --rm --entrypoint /usr/local/bin/betterleaks "$betterleaks_image" config show toml > "$work/betterleaks.toml"
+python3 - "$work/betterleaks.toml" "$work/config-spec.json" <<'PY'
+import json
+import sys
+with open(sys.argv[1]) as f:
+    config = f.read()
+assert config.strip(), "embedded betterleaks config was empty"
+assert len(config.encode()) < (1 << 20), "embedded betterleaks config exceeds runner spec limit"
+with open(sys.argv[2], "w") as f:
+    json.dump({
+        "scanner": "betterleaks",
+        "mode": "filesystem",
+        "config": config,
+        "config_name": "betterleaks.toml",
+    }, f)
+PY
+scan "/v1/scan/secrets" "$work/config-spec.json" "$work/config.json"
+
+echo "Running concurrent scan requests..."
+scan "/v1/scan/secrets" "$work/secrets-spec.json" "$work/concurrent-a.json" &
+pid_a=$!
+scan "/v1/scan" "$work/sbom-spec.json" "$work/concurrent-b.json" &
+pid_b=$!
+wait "$pid_a"
+wait "$pid_b"
+
+echo "Verifying workspace read-only and network-none isolation..."
+docker volume create pp-scan-it-hardening >/dev/null
+if ! docker run --rm --network none --read-only --user 65534:65534 \
+  --cap-drop ALL --security-opt no-new-privileges \
+  --tmpfs /tmp:rw,nosuid,nodev,exec,size=16m,mode=1777 \
+  --mount type=volume,source=pp-scan-it-hardening,target=/workspace,readonly \
+  --entrypoint /bin/sh "$alpine_image" -c '
+    set -e
+    grep -Eq " /workspace [^ ]* ro," /proc/mounts
+    if touch /workspace/should-fail 2>/dev/null; then exit 1; fi
+    touch /tmp/ok
+    if [ "$(awk "NR>1" /proc/net/route | wc -l)" -ne 0 ]; then exit 1; fi
+  '; then
+  echo "hardening assertion failed" >&2
+  exit 1
+fi
+
+python3 - "$work" "$raw_canary" <<'PY'
+import json
+import os
+import sys
+
+work, canary = sys.argv[1], sys.argv[2]
+canary_bytes = canary.encode()
+
+def load(name):
+    path = os.path.join(work, name)
+    with open(path, "rb") as f:
+        raw = f.read()
+    if canary_bytes in raw:
+        raise SystemExit(f"raw secret canary was returned in {name}")
+    return json.loads(raw)
+
+secrets = load("secrets.json")
 if secrets.get("scanner") != "betterleaks":
     raise SystemExit(f"unexpected secrets scanner: {secrets.get('scanner')}")
 if secrets.get("outcome") != "complete":
@@ -94,11 +178,8 @@ if len(secrets.get("findings") or []) < 1:
     raise SystemExit(f"expected at least one secret finding: {secrets}")
 if not secrets.get("scanner_version"):
     raise SystemExit("missing betterleaks scanner version")
-if b"ghp_aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dE3fG5" in secrets_raw:
-    raise SystemExit("raw secret canary was returned by the runner")
 
-with open(sys.argv[2]) as f:
-    sbom = json.load(f)
+sbom = load("sbom.json")
 if sbom.get("scanner") != "syft":
     raise SystemExit(f"unexpected sbom scanner: {sbom.get('scanner')}")
 if sbom.get("outcome") != "complete":
@@ -108,7 +189,27 @@ if len(sbom.get("packages") or []) < 1:
 if not sbom.get("scanner_version"):
     raise SystemExit("missing syft scanner version")
 
+diff = load("diff.json")
+if diff.get("outcome") != "complete" or len(diff.get("findings") or []) < 1:
+    raise SystemExit(f"expected diff-mode finding: {diff}")
+
+configured = load("config.json")
+if configured.get("outcome") != "complete" or len(configured.get("findings") or []) < 1:
+    raise SystemExit(f"expected configured scan finding: {configured}")
+
+for name in ("concurrent-a.json", "concurrent-b.json"):
+    result = load(name)
+    if result.get("outcome") != "complete":
+        raise SystemExit(f"concurrent request failed: {name}: {result}")
+
 print("scanner-runner integration test passed:")
 print(f"  betterleaks findings={len(secrets.get('findings') or [])} version={secrets.get('scanner_version')}")
+print(f"  betterleaks diff findings={len(diff.get('findings') or [])}")
+print(f"  betterleaks config-injected findings={len(configured.get('findings') or [])}")
 print(f"  syft packages={len(sbom.get('packages') or [])} version={sbom.get('scanner_version')}")
 PY
+
+metrics="$(curl -fsS "http://127.0.0.1:${port}/metrics")"
+printf '%s\n' "$metrics" | grep -Fq 'purplepanther_runner_scan_requests_total{scanner="betterleaks",outcome="complete"}'
+printf '%s\n' "$metrics" | grep -Fq 'purplepanther_runner_scan_requests_total{scanner="syft",outcome="complete"}'
+echo "scanner-runner metrics and readiness checks passed."

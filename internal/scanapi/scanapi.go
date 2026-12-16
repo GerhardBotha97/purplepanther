@@ -77,6 +77,10 @@ type Result struct {
 	Diagnostics    []string          `json:"diagnostics,omitempty"`
 	DurationMS     int64             `json:"duration_ms"`
 	ScannerVersion string            `json:"scanner_version,omitempty"`
+	// Retryable marks runner infrastructure failures (image pull, volume,
+	// container create/start) that the worker should retry via the durable job
+	// queue instead of recording as a completed incomplete scan.
+	Retryable bool `json:"retryable,omitempty"`
 }
 
 // NormalizeScannerID normalizes a scanner identifier.

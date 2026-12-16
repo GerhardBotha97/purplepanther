@@ -201,10 +201,11 @@ func MapResult(response scanapi.Result) scanner.Result {
 		coverage.Warnings = appendUnique(coverage.Warnings, limitation)
 	}
 	out := scanner.Result{
-		Outcome:     OutcomeToScanner(response.Outcome),
-		Findings:    findings,
-		Coverage:    coverage,
-		Diagnostics: append([]string(nil), response.Diagnostics...),
+		Outcome:        OutcomeToScanner(response.Outcome),
+		Findings:       findings,
+		Coverage:       coverage,
+		Diagnostics:    append([]string(nil), response.Diagnostics...),
+		ScannerVersion: response.ScannerVersion,
 	}
 	if out.Coverage.Status == "" {
 		out.Coverage.Status = string(response.Outcome)

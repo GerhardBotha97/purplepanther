@@ -95,6 +95,13 @@ type Runner struct {
 	sem     chan struct{} // verification concurrency
 	scanSem chan struct{} // scanner concurrency
 	log     *slog.Logger
+	metrics *runnerMetrics
+
+	readyMu sync.Mutex
+
+	activeMu         sync.Mutex
+	activeContainers map[string]struct{}
+	activeVolumes    map[string]struct{}
 }
 
 // New creates a runner.
@@ -131,11 +138,14 @@ func New(opts Options) *Runner {
 	}
 	role := NormalizeRole(opts.Role)
 	return &Runner{
-		opts:    opts,
-		role:    role,
-		sem:     make(chan struct{}, opts.Concurrency),
-		scanSem: make(chan struct{}, opts.ScanConcurrency),
-		log:     opts.Logger,
+		opts:             opts,
+		role:             role,
+		sem:              make(chan struct{}, opts.Concurrency),
+		scanSem:          make(chan struct{}, opts.ScanConcurrency),
+		log:              opts.Logger,
+		metrics:          newRunnerMetrics(),
+		activeContainers: map[string]struct{}{},
+		activeVolumes:    map[string]struct{}{},
 	}
 }
 
@@ -149,6 +159,8 @@ func (r *Runner) Handler() http.Handler {
 			"role":    r.role,
 		})
 	})
+	mux.HandleFunc("GET /readyz", r.handleReady)
+	mux.HandleFunc("GET /metrics", r.handleMetrics)
 	if r.role == RoleVerify || r.role == RoleAll {
 		mux.HandleFunc("POST /v1/verify", r.handleVerify)
 	}
@@ -214,6 +226,7 @@ func (r *Runner) handleVerify(w http.ResponseWriter, req *http.Request) {
 	}
 
 	result := r.Verify(req.Context(), spec, baselineDir, candidateDir)
+	r.recordVerifyMetrics(result.Status)
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -371,10 +384,12 @@ func (r *Runner) runProject(ctx context.Context, phase string, index int, worksp
 	if _, err := r.docker(setupCtx, createArgs...); err != nil {
 		return nil, fmt.Errorf("create verification container: %w", err)
 	}
+	r.trackContainer(name)
 	defer func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cleanupCancel()
 		_, _ = r.docker(cleanupCtx, "rm", "-f", name)
+		r.untrackContainer(name)
 	}()
 	if _, err := r.docker(setupCtx, "start", name); err != nil {
 		return nil, fmt.Errorf("start verification container: %w", err)

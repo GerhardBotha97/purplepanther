@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -26,17 +27,18 @@ type FindingRecord struct {
 
 // ScanRun is a scan execution summary.
 type ScanRun struct {
-	ID           string     `json:"id"`
-	RepositoryID string     `json:"repository_id"`
-	Kind         string     `json:"kind"`
-	Status       string     `json:"status"`
-	Outcome      string     `json:"outcome,omitempty"`
-	BaseRevision string     `json:"base_revision,omitempty"`
-	HeadRevision string     `json:"head_revision,omitempty"`
-	Error        string     `json:"error,omitempty"`
-	StartedAt    *time.Time `json:"started_at,omitempty"`
-	FinishedAt   *time.Time `json:"finished_at,omitempty"`
-	CreatedAt    time.Time  `json:"created_at"`
+	ID           string          `json:"id"`
+	RepositoryID string          `json:"repository_id"`
+	Kind         string          `json:"kind"`
+	Status       string          `json:"status"`
+	Outcome      string          `json:"outcome,omitempty"`
+	BaseRevision string          `json:"base_revision,omitempty"`
+	HeadRevision string          `json:"head_revision,omitempty"`
+	Error        string          `json:"error,omitempty"`
+	Coverage     json.RawMessage `json:"coverage,omitempty"`
+	StartedAt    *time.Time      `json:"started_at,omitempty"`
+	FinishedAt   *time.Time      `json:"finished_at,omitempty"`
+	CreatedAt    time.Time       `json:"created_at"`
 }
 
 // DefaultOrganizationID returns the single organization created by migration.
@@ -369,6 +371,7 @@ func (s *Store) ListScanRuns(ctx context.Context, limit int, allowedRepositories
 	rows, err := s.pool.Query(ctx, `
 		SELECT id::text, repository_id::text, kind, status, COALESCE(outcome, ''),
 			COALESCE(base_revision, ''), COALESCE(head_revision, ''), COALESCE(error, ''),
+			COALESCE(coverage, '{}'::jsonb)::text,
 			started_at, finished_at, created_at
 		FROM scan_runs
 		WHERE ($2::text[] IS NULL OR repository_id::text = ANY($2))
@@ -383,8 +386,12 @@ func (s *Store) ListScanRuns(ctx context.Context, limit int, allowedRepositories
 	var out []ScanRun
 	for rows.Next() {
 		var run ScanRun
-		if err := rows.Scan(&run.ID, &run.RepositoryID, &run.Kind, &run.Status, &run.Outcome, &run.BaseRevision, &run.HeadRevision, &run.Error, &run.StartedAt, &run.FinishedAt, &run.CreatedAt); err != nil {
+		var coverage string
+		if err := rows.Scan(&run.ID, &run.RepositoryID, &run.Kind, &run.Status, &run.Outcome, &run.BaseRevision, &run.HeadRevision, &run.Error, &coverage, &run.StartedAt, &run.FinishedAt, &run.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan scan run: %w", err)
+		}
+		if coverage != "" {
+			run.Coverage = json.RawMessage(coverage)
 		}
 		out = append(out, run)
 	}

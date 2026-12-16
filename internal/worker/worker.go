@@ -42,6 +42,7 @@ type Options struct {
 	PublicURL         string
 	BetterleaksConfig string
 	DemoRoot          string
+	SecretsMode       string
 	SyftBinary        string
 	SyftMode          string
 	ScanRunner        *scanremote.Client
@@ -263,6 +264,7 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 	scanStatus := "succeeded"
 	scanOutcome := "clean"
 	var scanErr string
+	scanCoverage := map[string]any{}
 	defer func() {
 		if retErr != nil {
 			scanStatus = "failed"
@@ -271,7 +273,7 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 				scanErr = retErr.Error()
 			}
 		}
-		if updateErr := w.st.UpdateScanRun(context.WithoutCancel(ctx), scanRunID, scanStatus, scanOutcome, []byte(`{}`), scanErr); updateErr != nil {
+		if updateErr := w.st.UpdateScanRun(context.WithoutCancel(ctx), scanRunID, scanStatus, scanOutcome, marshalScanCoverage(scanCoverage), scanErr); updateErr != nil {
 			log.Error("update scan run failed", "error", updateErr)
 		}
 	}()
@@ -349,6 +351,7 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 		_ = w.finishCheck(ctx, log, payload, token, checkID, "neutral", "Secrets scan failed", secretErr.Error(), nil)
 		return fmt.Errorf("secrets scan: %w", secretErr)
 	}
+	w.recordSecretsScanCoverage(scanCoverage, secretResult)
 
 	secretCount := 0
 	maxSeverityFound := ""
@@ -397,6 +400,7 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 		scanOutcome = "findings"
 	}
 	supply, supplyErr := w.runSupplyChain(ctx, log, payload.OrganizationID, payload.RepositoryID, scanRunID, payload.HeadSHA, workspace)
+	w.recordSupplyScanCoverage(scanCoverage, supply, supplyErr)
 	if supplyErr != nil {
 		log.Error("supply chain analysis failed", "error", supplyErr)
 		secretConclusion = "neutral"
@@ -730,6 +734,7 @@ type supplySummary struct {
 	MaxSeverity      string
 	CoverageComplete bool
 	Limitations      int
+	SyftMetadata     scanExecutionMetadata
 }
 
 // inventoryCoverageComplete reports whether the dependency parser found
@@ -743,7 +748,7 @@ func (w *worker) runSupplyChain(ctx context.Context, log *slog.Logger, organizat
 	if err != nil {
 		return supplySummary{}, err
 	}
-	inventory = w.enrichInventoryWithSyft(ctx, log, inventory, workspace)
+	inventory, syftMetadata := w.enrichInventoryWithSyftDetailed(ctx, log, inventory, workspace)
 	advisories, err := w.loadAdvisories(ctx)
 	if err != nil {
 		return supplySummary{}, err
@@ -904,6 +909,7 @@ func (w *worker) runSupplyChain(ctx context.Context, log *slog.Logger, organizat
 		MaxSeverity:      maxSeverity,
 		CoverageComplete: inventoryCoverageComplete(inventory),
 		Limitations:      len(inventory.Limitations),
+		SyftMetadata:     syftMetadata,
 	}, nil
 }
 
@@ -941,6 +947,7 @@ func (w *worker) runDemo(ctx context.Context, log *slog.Logger, job *store.Job) 
 		return err
 	}
 	scanStatus, scanOutcome, scanErr := "succeeded", "clean", ""
+	scanCoverage := map[string]any{}
 	defer func() {
 		if retErr != nil {
 			scanStatus = "failed"
@@ -949,7 +956,7 @@ func (w *worker) runDemo(ctx context.Context, log *slog.Logger, job *store.Job) 
 				scanErr = retErr.Error()
 			}
 		}
-		if updateErr := w.st.UpdateScanRun(context.WithoutCancel(ctx), scanRunID, scanStatus, scanOutcome, []byte(`{}`), scanErr); updateErr != nil {
+		if updateErr := w.st.UpdateScanRun(context.WithoutCancel(ctx), scanRunID, scanStatus, scanOutcome, marshalScanCoverage(scanCoverage), scanErr); updateErr != nil {
 			log.Error("update demo scan run failed", "error", updateErr)
 		}
 	}()
@@ -961,6 +968,7 @@ func (w *worker) runDemo(ctx context.Context, log *slog.Logger, job *store.Job) 
 		scanStatus, scanOutcome, scanErr = "failed", "error", secretErr.Error()
 		return secretErr
 	}
+	w.recordSecretsScanCoverage(scanCoverage, secretResult)
 	secretCount := 0
 	for _, finding := range secretResult.Findings {
 		evidence, _ := json.Marshal(finding.Evidence)
@@ -1089,6 +1097,7 @@ func (w *worker) runDemo(ctx context.Context, log *slog.Logger, job *store.Job) 
 	}
 
 	supply, supplyErr := w.runSupplyChain(ctx, log, payload.OrganizationID, payload.RepositoryID, scanRunID, payload.Revision, target)
+	w.recordSupplyScanCoverage(scanCoverage, supply, supplyErr)
 	if supplyErr != nil {
 		log.Error("demo supply chain analysis failed", "error", supplyErr)
 		scanOutcome = "incomplete"
@@ -1164,6 +1173,7 @@ func (w *worker) runRepositoryScan(ctx context.Context, log *slog.Logger, job *s
 	scanStatus := "succeeded"
 	scanOutcome := "clean"
 	var scanErr string
+	scanCoverage := map[string]any{}
 	defer func() {
 		if retErr != nil {
 			scanStatus = "failed"
@@ -1172,7 +1182,7 @@ func (w *worker) runRepositoryScan(ctx context.Context, log *slog.Logger, job *s
 				scanErr = retErr.Error()
 			}
 		}
-		if updateErr := w.st.UpdateScanRun(context.WithoutCancel(ctx), scanRunID, scanStatus, scanOutcome, []byte(`{}`), scanErr); updateErr != nil {
+		if updateErr := w.st.UpdateScanRun(context.WithoutCancel(ctx), scanRunID, scanStatus, scanOutcome, marshalScanCoverage(scanCoverage), scanErr); updateErr != nil {
 			log.Error("update repository scan run failed", "error", updateErr)
 		}
 	}()
@@ -1211,6 +1221,7 @@ func (w *worker) runRepositoryScan(ctx context.Context, log *slog.Logger, job *s
 	if secretErr != nil {
 		return fmt.Errorf("secrets scan: %w", secretErr)
 	}
+	w.recordSecretsScanCoverage(scanCoverage, secretResult)
 	secretCount := 0
 	for _, finding := range secretResult.Findings {
 		evidence, _ := json.Marshal(finding.Evidence)
@@ -1239,6 +1250,7 @@ func (w *worker) runRepositoryScan(ctx context.Context, log *slog.Logger, job *s
 	}
 
 	supply, supplyErr := w.runSupplyChain(ctx, log, payload.OrganizationID, payload.RepositoryID, scanRunID, commitSHA, workspace)
+	w.recordSupplyScanCoverage(scanCoverage, supply, supplyErr)
 	aiFindingCount := 0
 	if supplyErr != nil {
 		log.Error("repository supply chain analysis failed", "error", supplyErr)

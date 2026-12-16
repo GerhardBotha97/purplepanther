@@ -16,11 +16,11 @@ on:
         type: boolean
         default: false
       sign:
-        description: "Sign pushed images with cosign keyless signing"
+        description: "Sign pushed images and manifest with cosign keyless signing"
         type: boolean
         default: false
       sbom:
-        description: "Generate and attach image SBOM/checksums"
+        description: "Generate and attach image SBOM/checksums (required when pushing)"
         type: boolean
         default: true
       syft_image:
@@ -40,17 +40,22 @@ jobs:
       matrix:
         target: [server, worker, runner, scanner-betterleaks, scanner-syft]
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         if: ${{ inputs.push }}
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Require SBOM for pushed releases
+        if: ${{ inputs.push && !inputs.sbom }}
+        run: |
+          echo "Pushed production releases require SBOM generation (set sbom=true)." >&2
+          exit 1
       - name: Build image
         id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           target: ${{ matrix.target }}
@@ -60,28 +65,96 @@ jobs:
           sbom: ${{ inputs.sbom }}
           build-args: |
             SYFT_IMAGE=${{ inputs.syft_image }}
-      - name: Write image digest
-        run: echo "${{ steps.build.outputs.digest }}" > purplepanther-${{ matrix.target }}-${{ inputs.version }}.digest
+      - name: Validate and write image digest
+        run: |
+          set -euo pipefail
+          digest='${{ steps.build.outputs.digest }}'
+          image='${{ inputs.registry }}/purplepanther-${{ matrix.target }}:${{ inputs.version }}'
+          if [ -z "$digest" ] && [ '${{ inputs.push }}' != 'true' ]; then
+            digest="$(docker image inspect --format '{{.Id}}' "$image")"
+          fi
+          if ! printf '%s' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+            echo "invalid or missing image digest for ${image}: ${digest}" >&2
+            exit 1
+          fi
+          echo "$digest" > "purplepanther-${{ matrix.target }}-${{ inputs.version }}.digest"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+        id: digest
       - name: Save local image artifact
         if: ${{ !inputs.push }}
         run: docker save ${{ inputs.registry }}/purplepanther-${{ matrix.target }}:${{ inputs.version }} | gzip > purplepanther-${{ matrix.target }}-${{ inputs.version }}.tar.gz
       - name: Upload local image artifact
         if: ${{ !inputs.push }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: purplepanther-${{ matrix.target }}-${{ inputs.version }}
-          path: |
-            purplepanther-${{ matrix.target }}-${{ inputs.version }}.tar.gz
-            purplepanther-${{ matrix.target }}-${{ inputs.version }}.digest
-      - name: Upload pushed image digest
-        if: ${{ inputs.push }}
-        uses: actions/upload-artifact@v4
+          path: purplepanther-${{ matrix.target }}-${{ inputs.version }}.tar.gz
+      - name: Upload image digest artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: purplepanther-${{ matrix.target }}-${{ inputs.version }}-digest
           path: purplepanther-${{ matrix.target }}-${{ inputs.version }}.digest
       - name: Install cosign
         if: ${{ inputs.push && inputs.sign }}
-        uses: sigstore/cosign-installer@v3
-      - name: Sign image
+        uses: sigstore/cosign-installer@7e8b541eb2e61bf99390e1afd4be13a184e9ebc5 # v3.10.1
+      - name: Sign image digest
         if: ${{ inputs.push && inputs.sign }}
-        run: cosign sign --yes ${{ inputs.registry }}/purplepanther-${{ matrix.target }}:${{ inputs.version }}
+        run: |
+          cosign sign --yes "${{ inputs.registry }}/purplepanther-${{ matrix.target }}@${{ steps.digest.outputs.digest }}"
+      - name: Verify image signature
+        if: ${{ inputs.push && inputs.sign }}
+        run: |
+          cosign verify \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity "https://github.com/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}" \
+            "${{ inputs.registry }}/purplepanther-${{ matrix.target }}@${{ steps.digest.outputs.digest }}"
+
+  release-manifest:
+    runs-on: ubuntu-latest
+    needs: images
+    steps:
+      - name: Download image digests
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: purplepanther-*-${{ inputs.version }}-digest
+          path: digests
+          merge-multiple: true
+      - name: Build checksum and digest manifest
+        run: |
+          set -euo pipefail
+          : > image-digests.txt
+          for target in server worker runner scanner-betterleaks scanner-syft; do
+            file="digests/purplepanther-${target}-${{ inputs.version }}.digest"
+            if [ ! -f "$file" ]; then
+              echo "missing digest artifact for ${target}: ${file}" >&2
+              exit 1
+            fi
+            digest="$(tr -d '[:space:]' < "$file")"
+            if ! printf '%s' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+              echo "invalid digest for ${target}: ${digest}" >&2
+              exit 1
+            fi
+            echo "${target} ${digest} ${{ inputs.registry }}/purplepanther-${target}:${{ inputs.version }}"
+          done | sort > image-digests.txt
+          sha256sum image-digests.txt > image-digests.txt.sha256
+          cat image-digests.txt
+          cat image-digests.txt.sha256
+      - name: Install cosign
+        if: ${{ inputs.push && inputs.sign }}
+        uses: sigstore/cosign-installer@7e8b541eb2e61bf99390e1afd4be13a184e9ebc5 # v3.10.1
+      - name: Sign release manifest
+        if: ${{ inputs.push && inputs.sign }}
+        run: cosign sign-blob --yes image-digests.txt > image-digests.txt.sig
+      - name: Upload release manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: purplepanther-release-manifest-${{ inputs.version }}
+          path: |
+            image-digests.txt
+            image-digests.txt.sha256
+      - name: Upload signed release manifest
+        if: ${{ inputs.push && inputs.sign }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: purplepanther-release-manifest-${{ inputs.version }}-sig
+          path: image-digests.txt.sig

@@ -70,11 +70,23 @@ func mergeSyftPackages(inventory sca.Inventory, syftPackages []sca.Package) sca.
 	return inventory
 }
 
-func (w *worker) enrichInventoryWithSyft(ctx context.Context, log *slog.Logger, inventory sca.Inventory, workspace string) sca.Inventory {
+func (w *worker) syftMode() string {
 	mode := strings.ToLower(strings.TrimSpace(w.opts.SyftMode))
-	switch mode {
+	if mode == "" {
+		return "local"
+	}
+	return mode
+}
+
+func (w *worker) enrichInventoryWithSyft(ctx context.Context, log *slog.Logger, inventory sca.Inventory, workspace string) sca.Inventory {
+	enriched, _ := w.enrichInventoryWithSyftDetailed(ctx, log, inventory, workspace)
+	return enriched
+}
+
+func (w *worker) enrichInventoryWithSyftDetailed(ctx context.Context, log *slog.Logger, inventory sca.Inventory, workspace string) (sca.Inventory, scanExecutionMetadata) {
+	switch w.syftMode() {
 	case "disabled":
-		return inventory
+		return inventory, scanExecutionMetadata{Mode: "disabled", Outcome: "disabled", CoverageStatus: "disabled"}
 	case "runner":
 		return w.enrichInventoryWithSyftRunner(ctx, log, inventory, workspace)
 	default:
@@ -92,14 +104,16 @@ func addSyftFile(inventory sca.Inventory) sca.Inventory {
 	return inventory
 }
 
-func (w *worker) enrichInventoryWithSyftLocal(ctx context.Context, log *slog.Logger, inventory sca.Inventory, workspace string) sca.Inventory {
+func (w *worker) enrichInventoryWithSyftLocal(ctx context.Context, log *slog.Logger, inventory sca.Inventory, workspace string) (sca.Inventory, scanExecutionMetadata) {
+	meta := scanExecutionMetadata{Mode: "local", Outcome: "skipped", CoverageStatus: "unchanged"}
 	binary := strings.TrimSpace(w.opts.SyftBinary)
 	if binary == "" {
 		binary = "syft"
 	}
 	if _, err := exec.LookPath(binary); err != nil {
-		return inventory
+		return inventory, meta
 	}
+	started := time.Now()
 	runCtx, cancel := context.WithTimeout(ctx, syftTimeout)
 	defer cancel()
 	stdout := &cappedBuffer{limit: 64 << 20}
@@ -108,30 +122,60 @@ func (w *worker) enrichInventoryWithSyftLocal(ctx context.Context, log *slog.Log
 	cmd.Stderr = io.Discard
 	if err := cmd.Run(); err != nil {
 		log.Warn("syft scan unavailable", "error", err)
-		inventory.Limitations = append(inventory.Limitations, "Syft SBOM enrichment failed; lockfile inventory used")
-		return inventory
+		limitation := "Syft SBOM enrichment failed; lockfile inventory used"
+		inventory.Limitations = append(inventory.Limitations, limitation)
+		meta.Outcome = "error"
+		meta.CoverageStatus = "incomplete"
+		meta.DurationMS = time.Since(started).Milliseconds()
+		meta.Limitations = []string{limitation}
+		return inventory, meta
 	}
 	packages, err := sca.ParseSyftJSON(stdout.buf.Bytes(), "syft")
 	if err != nil {
 		log.Warn("syft output parse failed", "error", err)
-		inventory.Limitations = append(inventory.Limitations, "Syft output could not be parsed; lockfile inventory used")
-		return inventory
+		limitation := "Syft output could not be parsed; lockfile inventory used"
+		inventory.Limitations = append(inventory.Limitations, limitation)
+		meta.Outcome = "error"
+		meta.CoverageStatus = "incomplete"
+		meta.DurationMS = time.Since(started).Milliseconds()
+		meta.Limitations = []string{limitation}
+		return inventory, meta
 	}
 	inventory = mergeSyftPackages(inventory, packages)
-	return addSyftFile(inventory)
+	inventory = addSyftFile(inventory)
+	meta.Outcome = "complete"
+	meta.CoverageStatus = "complete"
+	meta.DurationMS = time.Since(started).Milliseconds()
+	return inventory, meta
 }
 
-func (w *worker) enrichInventoryWithSyftRunner(ctx context.Context, log *slog.Logger, inventory sca.Inventory, workspace string) sca.Inventory {
+func (w *worker) enrichInventoryWithSyftRunner(ctx context.Context, log *slog.Logger, inventory sca.Inventory, workspace string) (sca.Inventory, scanExecutionMetadata) {
+	meta := scanExecutionMetadata{Mode: "runner"}
 	if w.opts.ScanRunner == nil {
 		log.Warn("syft runner is not configured")
-		inventory.Limitations = append(inventory.Limitations, "Syft SBOM enrichment failed; lockfile inventory used")
-		return inventory
+		limitation := "Syft SBOM enrichment failed; lockfile inventory used"
+		inventory.Limitations = append(inventory.Limitations, limitation)
+		meta.Outcome = "error"
+		meta.CoverageStatus = "incomplete"
+		meta.Limitations = []string{limitation}
+		return inventory, meta
 	}
 	result, err := w.opts.ScanRunner.ScanSyft(ctx, workspace)
 	if err != nil {
 		log.Warn("syft runner scan unavailable", "error", err)
-		inventory.Limitations = append(inventory.Limitations, "Syft SBOM enrichment failed; lockfile inventory used")
-		return inventory
+		limitation := "Syft SBOM enrichment failed; lockfile inventory used"
+		inventory.Limitations = append(inventory.Limitations, limitation)
+		meta.Outcome = "error"
+		meta.CoverageStatus = "incomplete"
+		meta.Limitations = []string{limitation}
+		return inventory, meta
+	}
+	meta.Outcome = string(result.Outcome)
+	meta.ScannerVersion = result.ScannerVersion
+	meta.DurationMS = result.DurationMS
+	meta.CoverageStatus = result.Coverage.Status
+	if meta.CoverageStatus == "" {
+		meta.CoverageStatus = string(result.Outcome)
 	}
 	if result.Outcome != scanapi.OutcomeComplete {
 		fallback := "Syft SBOM enrichment failed; lockfile inventory used"
@@ -142,15 +186,18 @@ func (w *worker) enrichInventoryWithSyftRunner(ctx context.Context, log *slog.Lo
 			fallback = "Syft SBOM enrichment incomplete; lockfile inventory used"
 		}
 		inventory.Limitations = append(inventory.Limitations, fallback)
+		meta.Limitations = append(meta.Limitations, fallback)
 		for _, limitation := range result.Limitations {
 			if limitation != "" && limitation != fallback {
 				inventory.Limitations = append(inventory.Limitations, limitation)
+				meta.Limitations = append(meta.Limitations, limitation)
 			}
 		}
 	} else {
 		for _, limitation := range result.Limitations {
 			if limitation != "" {
 				inventory.Limitations = append(inventory.Limitations, limitation)
+				meta.Limitations = append(meta.Limitations, limitation)
 			}
 		}
 	}
@@ -158,5 +205,5 @@ func (w *worker) enrichInventoryWithSyftRunner(ctx context.Context, log *slog.Lo
 		inventory = mergeSyftPackages(inventory, result.Packages)
 		inventory = addSyftFile(inventory)
 	}
-	return inventory
+	return inventory, meta
 }

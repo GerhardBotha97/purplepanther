@@ -1,0 +1,91 @@
+# Production override for the Compose stack.
+#
+# Usage:
+#   PURPLEPANTHER_RUNNER_TOKEN=... \
+#   PURPLEPANTHER_RUNNER_IMAGE_BETTERLEAKS=registry/...@sha256:... \
+#   PURPLEPANTHER_RUNNER_IMAGE_SYFT=registry/...@sha256:... \
+#   PURPLEPANTHER_RUNNER_IMAGE_PYTHON=registry/...@sha256:... \
+#   PURPLEPANTHER_RUNNER_IMAGE_NODE=registry/...@sha256:... \
+#   PURPLEPANTHER_RUNNER_IMAGE_GO=registry/...@sha256:... \
+#   PURPLEPANTHER_RUNNER_IMAGE_RUST=registry/...@sha256:... \
+#   docker compose -f compose.yaml -f compose.prod.yaml up -d
+#
+# Every runner/scanner image reference is required and must be pinned by digest.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+services:
+  server:
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 2G
+
+  worker:
+    logging: *default-logging
+    environment:
+      PURPLEPANTHER_SECRETS_MODE: runner
+      PURPLEPANTHER_SYFT_MODE: runner
+      PURPLEPANTHER_RUNNER_URL: ${PURPLEPANTHER_RUNNER_URL:-http://runner:8090}
+      PURPLEPANTHER_SCANNER_RUNNER_URL: ${PURPLEPANTHER_SCANNER_RUNNER_URL:-http://scanner-runner:8090}
+      PURPLEPANTHER_RUNNER_TOKEN: ${PURPLEPANTHER_RUNNER_TOKEN:?Set PURPLEPANTHER_RUNNER_TOKEN}
+      PURPLEPANTHER_SCANNER_RUNNER_TOKEN: ${PURPLEPANTHER_SCANNER_RUNNER_TOKEN:-${PURPLEPANTHER_RUNNER_TOKEN}}
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 3G
+
+  runner:
+    logging: *default-logging
+    environment:
+      PURPLEPANTHER_RUNNER_ROLE: verify
+      PURPLEPANTHER_RUNNER_TOKEN: ${PURPLEPANTHER_RUNNER_TOKEN:?Set PURPLEPANTHER_RUNNER_TOKEN}
+      PURPLEPANTHER_RUNNER_REQUIRE_DIGEST: "true"
+      PURPLEPANTHER_RUNNER_IMAGE_PYTHON: ${PURPLEPANTHER_RUNNER_IMAGE_PYTHON:?Set a digest-pinned runner python image}
+      PURPLEPANTHER_RUNNER_IMAGE_NODE: ${PURPLEPANTHER_RUNNER_IMAGE_NODE:?Set a digest-pinned runner node image}
+      PURPLEPANTHER_RUNNER_IMAGE_GO: ${PURPLEPANTHER_RUNNER_IMAGE_GO:?Set a digest-pinned runner go image}
+      PURPLEPANTHER_RUNNER_IMAGE_RUST: ${PURPLEPANTHER_RUNNER_IMAGE_RUST:?Set a digest-pinned runner rust image}
+      PURPLEPANTHER_RUNNER_SHUTDOWN_TIMEOUT: ${PURPLEPANTHER_RUNNER_SHUTDOWN_TIMEOUT:-5m}
+      PURPLEPANTHER_RUNNER_REAP_INTERVAL: ${PURPLEPANTHER_RUNNER_REAP_INTERVAL:-10m}
+      PURPLEPANTHER_RUNNER_TLS_CERT_FILE: ${PURPLEPANTHER_RUNNER_TLS_CERT_FILE:-}
+      PURPLEPANTHER_RUNNER_TLS_KEY_FILE: ${PURPLEPANTHER_RUNNER_TLS_KEY_FILE:-}
+      PURPLEPANTHER_RUNNER_TLS_CLIENT_CA_FILE: ${PURPLEPANTHER_RUNNER_TLS_CLIENT_CA_FILE:-}
+    volumes:
+      - ./secrets:/run/secrets:ro
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 1G
+          pids: 512
+
+  scanner-runner:
+    logging: *default-logging
+    environment:
+      PURPLEPANTHER_RUNNER_ROLE: scan
+      PURPLEPANTHER_RUNNER_TOKEN: ${PURPLEPANTHER_SCANNER_RUNNER_TOKEN:-${PURPLEPANTHER_RUNNER_TOKEN:?Set PURPLEPANTHER_RUNNER_TOKEN}}
+      PURPLEPANTHER_RUNNER_REQUIRE_DIGEST: "true"
+      PURPLEPANTHER_RUNNER_IMAGE_BETTERLEAKS: ${PURPLEPANTHER_RUNNER_IMAGE_BETTERLEAKS:?Set a digest-pinned scanner-betterleaks image}
+      PURPLEPANTHER_RUNNER_IMAGE_SYFT: ${PURPLEPANTHER_RUNNER_IMAGE_SYFT:?Set a digest-pinned scanner-syft image}
+      PURPLEPANTHER_RUNNER_SCAN_CONCURRENCY: ${PURPLEPANTHER_RUNNER_SCAN_CONCURRENCY:-1}
+      PURPLEPANTHER_RUNNER_SCAN_TIMEOUT: ${PURPLEPANTHER_RUNNER_SCAN_TIMEOUT:-2m}
+      PURPLEPANTHER_RUNNER_SCAN_MAX_OUTPUT_BYTES: ${PURPLEPANTHER_RUNNER_SCAN_MAX_OUTPUT_BYTES:-33554432}
+      PURPLEPANTHER_RUNNER_SHUTDOWN_TIMEOUT: ${PURPLEPANTHER_RUNNER_SHUTDOWN_TIMEOUT:-5m}
+      PURPLEPANTHER_RUNNER_REAP_INTERVAL: ${PURPLEPANTHER_RUNNER_REAP_INTERVAL:-10m}
+      PURPLEPANTHER_RUNNER_TLS_CERT_FILE: ${PURPLEPANTHER_RUNNER_TLS_CERT_FILE:-}
+      PURPLEPANTHER_RUNNER_TLS_KEY_FILE: ${PURPLEPANTHER_RUNNER_TLS_KEY_FILE:-}
+      PURPLEPANTHER_RUNNER_TLS_CLIENT_CA_FILE: ${PURPLEPANTHER_RUNNER_TLS_CLIENT_CA_FILE:-}
+    volumes:
+      - ./secrets:/run/secrets:ro
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 1G
+          pids: 512

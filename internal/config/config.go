@@ -69,6 +69,7 @@ type Config struct {
 	RunnerAddr                    string
 	RunnerRole                    string
 	RunnerToken                   string
+	RunnerTokenFile               string
 	RunnerURL                     string
 	RunnerImagePython             string
 	RunnerImageNode               string
@@ -84,8 +85,17 @@ type Config struct {
 	RunnerScanMaxOutputBytes      int
 	RunnerScannerImageBetterleaks string
 	RunnerScannerImageSyft        string
+	RunnerShutdownTimeout         time.Duration
+	RunnerReapInterval            time.Duration
+	RunnerTLSCertFile             string
+	RunnerTLSKeyFile              string
+	RunnerTLSClientCAFile         string
+	RunnerClientCAFile            string
+	RunnerClientCertFile          string
+	RunnerClientKeyFile           string
 	ScannerRunnerURL              string
 	ScannerRunnerToken            string
+	ScannerRunnerTokenFile        string
 	OSVBaseURL                    string
 	SyftBinary                    string
 }
@@ -137,6 +147,7 @@ func Load() (Config, error) {
 		RunnerAddr:                    env("PURPLEPANTHER_RUNNER_ADDR", ":8090"),
 		RunnerRole:                    env("PURPLEPANTHER_RUNNER_ROLE", "all"),
 		RunnerToken:                   env("PURPLEPANTHER_RUNNER_TOKEN", ""),
+		RunnerTokenFile:               env("PURPLEPANTHER_RUNNER_TOKEN_FILE", ""),
 		RunnerURL:                     env("PURPLEPANTHER_RUNNER_URL", ""),
 		RunnerImagePython:             env("PURPLEPANTHER_RUNNER_IMAGE_PYTHON", "python:3-alpine"),
 		RunnerImageNode:               env("PURPLEPANTHER_RUNNER_IMAGE_NODE", "node:24-bookworm-slim"),
@@ -145,8 +156,15 @@ func Load() (Config, error) {
 		RunnerRequireDigest:           envBool("PURPLEPANTHER_RUNNER_REQUIRE_DIGEST", false),
 		RunnerScannerImageBetterleaks: env("PURPLEPANTHER_RUNNER_IMAGE_BETTERLEAKS", "purplepanther-scanner-betterleaks:local"),
 		RunnerScannerImageSyft:        env("PURPLEPANTHER_RUNNER_IMAGE_SYFT", "purplepanther-scanner-syft:local"),
+		RunnerTLSCertFile:             env("PURPLEPANTHER_RUNNER_TLS_CERT_FILE", ""),
+		RunnerTLSKeyFile:              env("PURPLEPANTHER_RUNNER_TLS_KEY_FILE", ""),
+		RunnerTLSClientCAFile:         env("PURPLEPANTHER_RUNNER_TLS_CLIENT_CA_FILE", ""),
+		RunnerClientCAFile:            env("PURPLEPANTHER_RUNNER_CLIENT_CA_FILE", ""),
+		RunnerClientCertFile:          env("PURPLEPANTHER_RUNNER_CLIENT_CERT_FILE", ""),
+		RunnerClientKeyFile:           env("PURPLEPANTHER_RUNNER_CLIENT_KEY_FILE", ""),
 		ScannerRunnerURL:              env("PURPLEPANTHER_SCANNER_RUNNER_URL", ""),
 		ScannerRunnerToken:            env("PURPLEPANTHER_SCANNER_RUNNER_TOKEN", ""),
+		ScannerRunnerTokenFile:        env("PURPLEPANTHER_SCANNER_RUNNER_TOKEN_FILE", ""),
 		OSVBaseURL:                    env("PURPLEPANTHER_OSV_BASE_URL", "https://api.osv.dev"),
 		SyftBinary:                    env("PURPLEPANTHER_SYFT_BINARY", "syft"),
 	}
@@ -184,6 +202,12 @@ func Load() (Config, error) {
 	}
 	if cfg.RunnerScanMaxOutputBytes <= 0 {
 		return Config{}, fmt.Errorf("PURPLEPANTHER_RUNNER_SCAN_MAX_OUTPUT_BYTES must be positive")
+	}
+	if cfg.RunnerShutdownTimeout, err = envDuration("PURPLEPANTHER_RUNNER_SHUTDOWN_TIMEOUT", 5*time.Minute); err != nil {
+		return Config{}, err
+	}
+	if cfg.RunnerReapInterval, err = envDuration("PURPLEPANTHER_RUNNER_REAP_INTERVAL", 10*time.Minute); err != nil {
+		return Config{}, err
 	}
 	if cfg.AICostInputPer1M, err = envFloat("PURPLEPANTHER_AI_COST_INPUT_PER_1M", 0); err != nil {
 		return Config{}, err
@@ -225,8 +249,29 @@ func Load() (Config, error) {
 	} else {
 		cfg.GitHubPrivateKey = os.Getenv("PURPLEPANTHER_GITHUB_PRIVATE_KEY")
 	}
+	if cfg.RunnerToken, err = loadSecretFile("PURPLEPANTHER_RUNNER_TOKEN_FILE", cfg.RunnerToken, cfg.RunnerTokenFile); err != nil {
+		return Config{}, err
+	}
+	if cfg.ScannerRunnerToken, err = loadSecretFile("PURPLEPANTHER_SCANNER_RUNNER_TOKEN_FILE", cfg.ScannerRunnerToken, cfg.ScannerRunnerTokenFile); err != nil {
+		return Config{}, err
+	}
 
 	return cfg, nil
+}
+
+func loadSecretFile(name, value, path string) (string, error) {
+	if value != "" || path == "" {
+		return value, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", name, err)
+	}
+	secret := strings.TrimSpace(string(data))
+	if secret == "" {
+		return "", fmt.Errorf("%s file is empty", name)
+	}
+	return secret, nil
 }
 
 // AIEnabled reports whether an operator has configured an AI endpoint.
