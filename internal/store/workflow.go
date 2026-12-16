@@ -391,6 +391,11 @@ func (s *Store) ReconcileFindings(ctx context.Context, repositoryID, scanRunID s
 				SELECT 1 FROM finding_occurrences o
 				WHERE o.finding_id = f.id AND o.scan_run_id = $3
 			)
+			AND NOT EXISTS (
+				SELECT 1 FROM finding_occurrences ho
+				WHERE ho.finding_id = f.id
+					AND COALESCE(ho.evidence->>'historical', 'false') = 'true'
+			)
 	`, repositoryID, engines, scanRunID)
 	if err != nil {
 		return 0, fmt.Errorf("reconcile findings: %w", err)

@@ -1,0 +1,19 @@
+diff --git a/server.ts b/server.ts
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/server.ts
+@@ -0,0 +1,13 @@
++import express from "express";
++import fs from "fs";
++import path from "path";
++
++const app = express();
++const baseDir = "/srv/files";
++
++app.get("/download", (req, res) => {
++  const name = String(req.query.name ?? "");
++  const filePath = path.join(baseDir, name);
++  const data = fs.readFileSync(filePath, "utf8");
++  res.send(data);
++});

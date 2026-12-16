@@ -181,6 +181,24 @@ func TestListInstallationRepositories(t *testing.T) {
 	}
 }
 
+func TestCloneURL(t *testing.T) {
+	cases := []struct {
+		base, want string
+	}{
+		{"https://api.github.com", "https://github.com/acme/repo.git"},
+		{"https://api.github.com/", "https://github.com/acme/repo.git"},
+		{"https://ghe.example.com/api/v3", "https://ghe.example.com/acme/repo.git"},
+		{"https://ghe.example.com/api/v3/", "https://ghe.example.com/acme/repo.git"},
+		{"", "https://github.com/acme/repo.git"},
+	}
+	for _, tc := range cases {
+		client := &Client{BaseURL: tc.base}
+		if got := client.CloneURL("acme", "repo"); got != tc.want {
+			t.Errorf("CloneURL with base %q = %q, want %q", tc.base, got, tc.want)
+		}
+	}
+}
+
 func TestCommitSHA(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/repos/o/r/commits/main" {

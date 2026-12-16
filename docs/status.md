@@ -115,20 +115,42 @@ working slice and the remaining gaps; it is not a production-readiness claim.
   results are recorded on the remediation, fix PR body, and console.
 - Remediation job that opens a fix pull request against the PR head branch for
   deterministic fixes (fixed dependency versions in npm lockfiles/exact pins,
-  pinned requirements.txt, go.mod/go.sum, Cargo.lock, and detected secret line
-  removal), plus strict line-edit validation and application of model-generated
-  fixes for AI SAST findings when a model is configured. Per-finding
-  automated/manual outcomes are recorded in the console.
+  pinned requirements.txt, go.mod/go.sum, Cargo.lock, Maven pom.xml/properties,
+  gradle.lockfile, NuGet packages.lock.json, Bundler Gemfile.lock, Composer
+  composer.lock, Swift Package.resolved, Dart pubspec.lock, Elixir mix.lock,
+  and detected secret line removal), plus strict line-edit validation and
+  application of model-generated fixes for AI SAST findings when a model is
+  configured. Fork pull requests are fetched from the fork repository (with
+  base-repository PR-ref fallback); their automated fixes open a patch pull
+  request against the base branch instead of writing to the fork branch.
+  Per-finding automated/manual outcomes are recorded in the console.
+- Standalone pull request verification checks: when a repository has enabled
+  verification projects, PR scans run baseline/candidate verification through
+  the verification runner, publish a `PurplePanther Verification` check, persist
+  the run (including `scan_run_id`) and summarize it in the PR comment. Recent
+  runs are exposed by `GET /api/v1/repositories/{id}/verification/runs`.
+- Bounded Git history secret scanning: set `PURPLEPANTHER_HISTORY_SCAN_DEPTH`
+  (0 disables; max 5000) or pass `{"history_depth":N}` on a repository scan to
+  clone a bounded shallow history in the worker and run Betterleaks git mode
+  through the isolated scanner runner. Findings retain commit evidence and
+  coverage metadata under `coverage.scanners.secrets_history`.
 - Console Remediations view with Fix now action, GitHub comment and fix PR
   links, and per-finding outcome details.
 - Betterleaks v2 adapter: detection-only, redaction, HMAC-capable fingerprints,
   no provider requests.
 - AI SAST harness: OpenAI-compatible and mock providers, bounded context,
-  secret redaction, structured findings, anchor validation, deduplication, and
-  an evaluation corpus with recall/precision metrics.
-- Local inventory for npm lockfiles, pinned requirements, go.mod, and Cargo.lock.
-- Fixture advisory matcher, SPDX license policy, CycloneDX 1.6 and SPDX 2.3
-  SBOM generation, SBOM storage and download.
+  secret redaction, untrusted-data prompt markers, structured findings, anchor
+  validation, deduplication, and a versioned evaluation corpus with
+  recall/precision, invalid-anchor, duplicate and prompt-injection regression
+  metrics. `scripts/eval-ai-sast-live.sh` runs the release gate against a
+  configured live model; no live-model result is committed in this repository.
+- Local inventory for npm/yarn, Python (requirements, Pipfile.lock, pyproject),
+  Go Modules, Cargo, NuGet, Bundler, Composer, Maven (pom.xml/gradle.lockfile),
+  Swift, Pub, and Hex. Deterministic remediation covers those lockfiles plus
+  secret line removal; `licenses.json` supports package, ecosystem and PURL keys
+  and Syft license enrichment maps ecosystem aliases. Fixture advisory matcher,
+  SPDX license policy, CycloneDX 1.6 and SPDX 2.3 SBOM generation, SBOM storage
+  and download.
 - Demo scan path: `POST /api/v1/dev/demo-scan` populates findings, inventory,
   SBOMs, licenses, and a clearly marked mock AI finding for a local walkthrough.
 - Advisory/enforcement switches for deterministic PR checks
@@ -179,26 +201,26 @@ working slice and the remaining gaps; it is not a production-readiness claim.
 
 ## Next
 
-1. PR baseline comparison and new/resolved attribution across scans.
-2. Complete OSV database rollout validation at production scale (additional
-   ecosystems, license metadata enrichment, and observed production archive
-   size/monitoring thresholds; first-run bootstrap, archive validation, and
-   advisory-sync monitoring API are implemented).
-3. OIDC sign-in/session cookies, OIDC group mapping, repository membership
+1. OIDC sign-in/session cookies, OIDC group mapping, repository membership
    synchronization, and distributed login rate-limit hardening.
-4. Live-model evaluation run against the versioned corpus, code graph, and
-   prompt-injection regression expansion.
-5. Operational validation: restore/rotation drills, internal security review,
+2. Execute and record a live-model AI SAST evaluation with pinned provider/model
+   credentials, plus model-provider data-handling review before enabling AI
+   SAST on private repositories.
+3. Operational validation: restore/rotation drills, internal security review,
    and production host/rootless-Docker deployment of the separate
    verification/scanner runners (load smoke script is implemented).
-6. Bounded Git history secret scanning and standalone verification checks on
-   arbitrary engineer pull requests (scheduled repository scans are implemented).
+4. Per-finding baseline diffing across arbitrary PR base trees, production-scale
+   OSV archive monitoring thresholds, and remaining newer-ecosystem license
+   metadata/parser edge cases.
+5. Final release/legal gates: full upstream license texts, third-party notice
+   review, and a pushed signed release dry run.
 
 ## Known limitations
 
-- Full repository scans currently scan the current tree; scheduled repository
-  scans are supported via `PURPLEPANTHER_SCHEDULED_SCAN_INTERVAL`, but bounded
-  Git history secret scanning is not wired yet.
+- Full repository scans scan the current tree by default; bounded Git history
+  secret scanning is opt-in via `PURPLEPANTHER_HISTORY_SCAN_DEPTH` or the scan
+  request's `history_depth`, and deep history cloning is bounded by the job
+  timeout and clone depth (max 5000).
 - Scanner containers cover Betterleaks `v2.0.2`, Syft `v1.57.2`, and
   OSV-Scanner `v2.7.1` (offline against a synced OSV database volume).
   Compose integration coverage runs real scanner containers via
@@ -208,21 +230,22 @@ working slice and the remaining gaps; it is not a production-readiness claim.
   configured; full npm archives are large and should be monitored in
   production.
 - Ecosystem discovery covers the P0/P1 package managers and additional inputs.
-  Inventory extraction is implemented for npm/yarn, Python (requirements,
-  Pipfile.lock, pyproject), Go Modules, Cargo, NuGet, Bundler, Composer, Maven
-  (pom.xml/gradle.lockfile), Swift, Pub, and Hex. Deterministic fixed-version
-  remediation exists for npm, requirements.txt, Go Modules, and Cargo (plus
-  secret line removal), and AI SAST findings can receive model-generated line
-  edits when a model is configured. Build/test verification workers and full
-  Level 3–5 adapters (including remediation for newer inventory ecosystems) are
-  not implemented yet. License findings remain manual remediation items, and
-  AI-generated fixes are reviewed in a normal pull request rather than silently
-  committed to the source branch.
+  Inventory extraction and deterministic fixed-version remediation are
+  implemented for npm, Python requirements, Go Modules, Cargo, Maven
+  (`pom.xml`/`gradle.lockfile`), NuGet, Bundler, Composer, Swift, Pub, and Hex;
+  AI SAST findings can receive model-generated line edits when a model is
+  configured. Build/test verification workers cover remediation verification
+  and standalone PR verification; Level 3–5 planning/simulation adapters for
+  some newer ecosystems remain partial. License findings remain manual
+  remediation items, and AI-generated fixes are reviewed in a normal pull
+  request rather than silently committed to the source branch.
 - Scan-run coverage includes attribution counts (`new`, `existing`, `resolved`,
   scope `full` or `pull_request`) and stale-revision fencing is present.
   Per-finding baseline diffing across arbitrary PR base trees (as opposed to
   repository baseline findings and reconciled full scans) remains future work.
-- AI SAST is advisory and has no live-model release evaluation yet.
+- AI SAST is advisory and has no live-model release evaluation recorded yet;
+  the expanded corpus, prompt-injection regression cases, gating CLI, and live
+  evaluation script are ready for an operator-provided model endpoint.
 - Production scanner and verification runners still mount a Docker socket
   (TLS/mTLS, digest enforcement, readiness, reaper, metrics, and
   `compose.prod.yaml` are implemented); run each role on a dedicated host or
@@ -230,33 +253,40 @@ working slice and the remaining gaps; it is not a production-readiness claim.
   `PURPLEPANTHER_RUNNER_REQUIRE_DIGEST=true`. Local development retains local
   Betterleaks/Syft fallbacks. Load/security testing on production-sized hosts
   remains a release gate.
-- Verification currently gates Fix now remediation candidates; running tests
-  as a standalone check on arbitrary engineer PRs is a follow-up. Projects that
-  need dependency installation require either pre-populated caches or the
-  explicit per-project `network` opt-in.
-- AI SAST has a read-only tool loop and independent verification pass, but no
-  live-model evaluation has been run against the release corpus yet.
+- Standalone PR verification publishes a check and persists results for
+  repositories with enabled verification projects; projects that need
+  dependency installation require either pre-populated caches or the explicit
+  per-project `network` opt-in.
+- AI SAST has a read-only tool loop and independent verification pass; the
+  corpus covers multi-file taint flow and prompt-injection regression, but a
+  pinned live-model evaluation still needs to be run and recorded.
 - Model API keys are encrypted at rest and `rotate-keys` re-encrypts stored
   keys, but production rotation/restore drills still need to be rehearsed; back
   up `PURPLEPANTHER_ENCRYPTION_KEY` or `master.key` and follow the runbook.
-- Fork PRs rely on the base repository exposing the head commit; unreachable
-  fork commits fail the scan. Automated fix pull requests are not supported for
-  fork PR branches yet.
+- Fork PRs are scanned by fetching the fork head repository or falling back to
+  the base repository's pull-request ref; unreachable fork commits now return a
+  clear fetch error. Automated remediation for forks builds a patch from the
+  verified fork-head fixes and opens a fix PR against the base branch using the
+  current base commit (direct pushes to fork branches are not attempted). If
+  the fork patch does not apply cleanly to the base branch, remediation fails
+  with the patch error and the Copy fix prompt remains available.
 - Local username/password login and API-token RBAC are implemented with
   `HttpOnly; Secure; SameSite=Lax` browser session cookies, double-submit CSRF
   protection for mutating cookie-authenticated requests, and login rate
   limiting. OIDC/SSO and per-repository browser-user grants remain deferred.
 - SCA combines a small fixture advisory snapshot with synced OSV querybatch
   advisories and optional offline OSV-Scanner findings; ecosystems beyond the
-  implemented parsers can still be discovered by Syft/OSV-Scanner. Third-party
-  license metadata enrichment for those scanners remains limited.
-- License metadata is mostly declared or fixture-provided; license detection and
-  SPDX expression edge cases need broader coverage.
+  implemented parsers can still be discovered by Syft/OSV-Scanner. License
+  metadata now includes Composer lockfile licenses, `licenses.json`
+  package/ecosystem/PURL keys, Syft ecosystem-alias enrichment, and broader
+  SPDX normalization, but some lockfiles still do not declare license metadata.
+- License metadata is mostly declared or fixture-provided; runtime license
+  detection from source/package files and SPDX expression edge cases need
+  broader coverage.
 - OSV querybatch advisory generations, withdrawal replay, offline OSV-Scanner
   database sync, archive integrity validation, first-run missing-ecosystem
   bootstrap jobs, and advisory-sync operations API are implemented. Remaining
-  OSV rollout work is production-scale monitoring thresholds and broader
-  license metadata.
+  OSV rollout work is production-scale monitoring thresholds.
 - The application is licensed under MIT; third-party dependency and scanner
   notices still need a release review and full upstream license texts before
   distribution.

@@ -829,8 +829,30 @@ func TestScanSpecValidationLimits(t *testing.T) {
 	if _, err := scanapi.NormalizeSpec(scanapi.Spec{Scanner: scanapi.ScannerBetterleaks, Config: "x", ConfigName: "../evil"}); err == nil {
 		t.Fatal("traversal config name should fail")
 	}
+	if _, err := scanapi.NormalizeSpec(scanapi.Spec{Scanner: scanapi.ScannerBetterleaks, History: true, MaxCommits: -1}); err == nil {
+		t.Fatal("negative max commits should fail")
+	}
+	if _, err := scanapi.NormalizeSpec(scanapi.Spec{Scanner: scanapi.ScannerBetterleaks, History: true, MaxCommits: 6000}); err == nil {
+		t.Fatal("over-cap max commits should fail")
+	}
 	spec, err := scanapi.NormalizeSpec(scanapi.Spec{Scanner: " Betterleaks ", HeadRevision: "abc"})
 	if err != nil || spec.Mode != scanapi.ModeGit || spec.Scanner != scanapi.ScannerBetterleaks {
 		t.Fatalf("unexpected normalized spec: %+v err=%v", spec, err)
+	}
+}
+
+func TestBetterleaksGitModeIncludesMaxCommits(t *testing.T) {
+	args := betterleaksExecutor().buildArgs(scanapi.Spec{
+		Scanner:      scanapi.ScannerBetterleaks,
+		Mode:         scanapi.ModeGit,
+		History:      true,
+		MaxCommits:   50,
+		HeadRevision: "HEAD",
+	}, "")
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"git /workspace", "--revision HEAD", "--max-commits 50"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("scanner args missing %q: %v", want, args)
+		}
 	}
 }

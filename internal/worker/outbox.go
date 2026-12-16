@@ -28,6 +28,7 @@ type prCommentOutboxPayload struct {
 	Author             string `json:"author,omitempty"`
 	HeadRef            string `json:"head_ref,omitempty"`
 	BaseRef            string `json:"base_ref,omitempty"`
+	HeadRepoFull       string `json:"head_repo_full_name,omitempty"`
 	State              string `json:"state,omitempty"`
 	Draft              bool   `json:"draft"`
 	Actionable         bool   `json:"actionable"`
@@ -152,7 +153,7 @@ func (w *worker) publishPRCommentOutbox(ctx context.Context, log *slog.Logger, m
 		if err := w.st.UpsertPullRequestReview(ctx, store.PullRequestReviewRecord{
 			OrganizationID: payload.OrganizationID, RepositoryID: payload.RepositoryID,
 			Number: payload.Number, Title: payload.Title, HTMLURL: payload.HTMLURL, Author: payload.Author,
-			HeadRef: payload.HeadRef, BaseRef: payload.BaseRef, HeadRevision: payload.HeadSHA,
+			HeadRef: payload.HeadRef, BaseRef: payload.BaseRef, HeadRepoFullName: payload.HeadRepoFull, HeadRevision: payload.HeadSHA,
 			State: payload.State, Draft: payload.Draft, CommentID: comment.ID, CommentURL: comment.HTMLURL,
 			CommentBody: payload.Body, ScanRunID: payload.ScanRunID, RemediationID: payload.RemediationID,
 			FindingsCount: payload.FindingsCount, CriticalCount: payload.CriticalCount, HighCount: payload.HighCount,

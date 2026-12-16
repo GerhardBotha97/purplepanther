@@ -285,6 +285,20 @@ func TestRenderCommentContainsAllFindingsAndFixNow(t *testing.T) {
 	}
 }
 
+func TestRenderCommentIncludesVerificationStatus(t *testing.T) {
+	body := RenderComment(CommentData{
+		RepositoryName:      "acme/repo",
+		PullRequestNumber:   9,
+		HeadRevision:        "abcdef123456",
+		VerificationStatus:  "passed",
+		VerificationSummary: "Baseline passed (1/1 commands); candidate passed (1/1 commands).",
+		ConsoleURL:          "https://pp.example/#findings",
+	})
+	if !strings.Contains(body, "### Verification") || !strings.Contains(body, "**Status:** `passed`") || !strings.Contains(body, "candidate passed") {
+		t.Fatalf("verification section missing:\n%s", body)
+	}
+}
+
 func TestRenderCommentLowSeverityHasNoActions(t *testing.T) {
 	body := RenderComment(CommentData{
 		RepositoryName:    "acme/repo",

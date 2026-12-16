@@ -17,6 +17,7 @@ type PullRequestReviewRecord struct {
 	Author             string
 	HeadRef            string
 	BaseRef            string
+	HeadRepoFullName   string
 	HeadRevision       string
 	State              string
 	Draft              bool
@@ -47,6 +48,7 @@ type PullRequestReview struct {
 	Author               string    `json:"author,omitempty"`
 	HeadRef              string    `json:"head_ref,omitempty"`
 	BaseRef              string    `json:"base_ref,omitempty"`
+	HeadRepoFullName     string    `json:"head_repo_full_name,omitempty"`
 	HeadRevision         string    `json:"head_revision,omitempty"`
 	State                string    `json:"state"`
 	Draft                bool      `json:"draft"`
@@ -78,17 +80,17 @@ func (s *Store) UpsertPullRequestReview(ctx context.Context, record PullRequestR
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO pull_request_reviews (
 			organization_id, repository_id, pull_request_number, title, html_url, author,
-			head_ref, base_ref, head_revision, state, draft,
+			head_ref, base_ref, head_repo_full_name, head_revision, state, draft,
 			comment_id, comment_url, comment_body, scan_run_id, remediation_id,
 			findings_count, critical_count, high_count, medium_count, low_count,
 			informational_count, highest_severity, actionable, last_scanned_at
 		)
 		VALUES (
 			$1, $2, $3, $4, $5, $6,
-			$7, $8, $9, $10, $11,
-			NULLIF($12::bigint, 0), NULLIF($13, ''), $14, NULLIF($15, '')::uuid, NULLIF($16, '')::uuid,
-			$17, $18, $19, $20, $21,
-			$22, $23, $24, now()
+			$7, $8, $9, $10, $11, $12,
+			NULLIF($13::bigint, 0), NULLIF($14, ''), $15, NULLIF($16, '')::uuid, NULLIF($17, '')::uuid,
+			$18, $19, $20, $21, $22,
+			$23, $24, $25, now()
 		)
 		ON CONFLICT (repository_id, pull_request_number) DO UPDATE
 		SET title = COALESCE(NULLIF(EXCLUDED.title, ''), pull_request_reviews.title),
@@ -96,6 +98,7 @@ func (s *Store) UpsertPullRequestReview(ctx context.Context, record PullRequestR
 			author = COALESCE(NULLIF(EXCLUDED.author, ''), pull_request_reviews.author),
 			head_ref = COALESCE(NULLIF(EXCLUDED.head_ref, ''), pull_request_reviews.head_ref),
 			base_ref = COALESCE(NULLIF(EXCLUDED.base_ref, ''), pull_request_reviews.base_ref),
+			head_repo_full_name = COALESCE(NULLIF(EXCLUDED.head_repo_full_name, ''), pull_request_reviews.head_repo_full_name),
 			head_revision = COALESCE(NULLIF(EXCLUDED.head_revision, ''), pull_request_reviews.head_revision),
 			state = EXCLUDED.state,
 			draft = EXCLUDED.draft,
@@ -116,7 +119,7 @@ func (s *Store) UpsertPullRequestReview(ctx context.Context, record PullRequestR
 			updated_at = now()
 	`,
 		record.OrganizationID, record.RepositoryID, record.Number, record.Title, record.HTMLURL, record.Author,
-		record.HeadRef, record.BaseRef, record.HeadRevision, record.State, record.Draft,
+		record.HeadRef, record.BaseRef, record.HeadRepoFullName, record.HeadRevision, record.State, record.Draft,
 		record.CommentID, record.CommentURL, record.CommentBody, record.ScanRunID, record.RemediationID,
 		record.FindingsCount, record.CriticalCount, record.HighCount, record.MediumCount, record.LowCount,
 		record.InformationalCount, record.HighestSeverity, record.Actionable,
@@ -193,6 +196,7 @@ func (s *Store) ListPullRequestReviews(ctx context.Context, limit, offset int, s
 			pr.author,
 			pr.head_ref,
 			pr.base_ref,
+			pr.head_repo_full_name,
 			pr.head_revision,
 			pr.state,
 			pr.draft,
@@ -240,6 +244,7 @@ func (s *Store) ListPullRequestReviews(ctx context.Context, limit, offset int, s
 			&pr.Author,
 			&pr.HeadRef,
 			&pr.BaseRef,
+			&pr.HeadRepoFullName,
 			&pr.HeadRevision,
 			&pr.State,
 			&pr.Draft,

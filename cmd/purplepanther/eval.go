@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/purplepanther/purplepanther/internal/aisast"
@@ -26,6 +27,12 @@ func runEvalAI(args []string, cfg config.Config) error {
 	verify := flags.Bool("verify", true, "enable the independent verification pass")
 	output := flags.String("output", "-", "output path, or - for stdout")
 	timeout := flags.Duration("timeout", cfg.AITimeout, "per-request model timeout")
+	minRecall := flags.Float64("min-recall", 0, "fail when aggregate recall is below this threshold (0 disables)")
+	minPrecision := flags.Float64("min-precision", 0, "fail when aggregate precision is below this threshold (0 disables)")
+	maxInvalidAnchors := flags.Int("max-invalid-anchors", -1, "fail when invalid anchors exceed this count (-1 disables)")
+	maxDuplicates := flags.Int("max-duplicates", -1, "fail when duplicate findings exceed this count (-1 disables)")
+	requirePromptInjection := flags.Bool("require-prompt-injection", false, "fail unless all prompt-injection regression cases pass")
+	requireLive := flags.Bool("require-live", false, "fail when the evaluation used the mock provider instead of a configured model")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -84,8 +91,21 @@ func runEvalAI(args []string, cfg config.Config) error {
 	}
 	data = append(data, '\n')
 	if *output == "-" {
-		_, err = os.Stdout.Write(data)
+		if _, err = os.Stdout.Write(data); err != nil {
+			return err
+		}
+	} else if err := os.WriteFile(*output, data, 0o600); err != nil {
 		return err
 	}
-	return os.WriteFile(*output, data, 0o600)
+	if issues := aisast.CheckEvalReport(report, aisast.EvalThresholds{
+		MinRecall:           *minRecall,
+		MinPrecision:        *minPrecision,
+		MaxInvalidAnchors:   *maxInvalidAnchors,
+		MaxDuplicates:       *maxDuplicates,
+		RequirePromptInject: *requirePromptInjection,
+		RequireLive:         *requireLive,
+	}); len(issues) > 0 {
+		return fmt.Errorf("AI SAST evaluation gate failed: %s", strings.Join(issues, "; "))
+	}
+	return nil
 }

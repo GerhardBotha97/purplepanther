@@ -123,8 +123,14 @@ func Analyze(root string) (Inventory, error) {
 		if err == nil {
 			for i := range inventory.Packages {
 				pkg := &inventory.Packages[i]
-				if pkg.License == "" {
-					pkg.License = licenses[pkg.Name+"@"+pkg.Version]
+				if pkg.License != "" {
+					continue
+				}
+				for _, key := range licenseLookupKeys(*pkg) {
+					if license := licenses[key]; license != "" {
+						pkg.License = license
+						break
+					}
 				}
 			}
 		}
@@ -372,12 +378,54 @@ func loadLicenses(path string) (map[string]string, error) {
 		return nil, err
 	}
 	var decoded struct {
-		Packages map[string]string `json:"packages"`
+		Packages map[string]json.RawMessage `json:"packages"`
 	}
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		return nil, err
 	}
-	return decoded.Packages, nil
+	out := make(map[string]string, len(decoded.Packages))
+	for key, raw := range decoded.Packages {
+		var value string
+		if err := json.Unmarshal(raw, &value); err == nil {
+			if strings.TrimSpace(value) != "" {
+				out[key] = strings.TrimSpace(value)
+			}
+			continue
+		}
+		var object struct {
+			License string `json:"license"`
+			SPDX    string `json:"spdx"`
+			Value   string `json:"value"`
+		}
+		if err := json.Unmarshal(raw, &object); err == nil {
+			value = firstNonEmptyString(object.License, object.SPDX, object.Value)
+			if value != "" {
+				out[key] = value
+			}
+		}
+	}
+	return out, nil
+}
+
+func licenseLookupKeys(pkg Package) []string {
+	keys := []string{
+		pkg.Name + "@" + pkg.Version,
+		pkg.Ecosystem + "|" + pkg.Name + "@" + pkg.Version,
+		strings.ToLower(pkg.Ecosystem + "|" + pkg.Name + "@" + pkg.Version),
+	}
+	if pkg.PURL != "" {
+		keys = append(keys, pkg.PURL)
+	}
+	return keys
+}
+
+func firstNonEmptyString(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }
 
 func packageNameFromPath(value string) string {

@@ -125,10 +125,14 @@ type ProviderConfig struct {
 
 // EvalCase is one evaluated repository revision and diff.
 type EvalCase struct {
-	ID       string            `json:"id"`
-	Repo     string            `json:"repo"`
-	Diff     string            `json:"diff"`
-	Expected []ExpectedFinding `json:"expected"`
+	ID           string            `json:"id"`
+	Description  string            `json:"description,omitempty"`
+	Repo         string            `json:"repo"`
+	Diff         string            `json:"diff"`
+	Injection    bool              `json:"injection,omitempty"`
+	Expected     []ExpectedFinding `json:"expected"`
+	Forbidden    []ExpectedFinding `json:"forbidden,omitempty"`
+	MockResponse string            `json:"mock_response,omitempty"`
 }
 
 // ExpectedFinding is a labeled vulnerability in an evaluation case.
@@ -145,27 +149,55 @@ type EvalCorpus struct {
 
 // EvalCaseResult records one case's comparison.
 type EvalCaseResult struct {
-	ID             string   `json:"id"`
-	Expected       int      `json:"expected"`
-	Found          int      `json:"found"`
-	TruePositives  int      `json:"true_positives"`
-	FalsePositives int      `json:"false_positives"`
-	FalseNegatives int      `json:"false_negatives"`
-	InvalidAnchors int      `json:"invalid_anchors"`
-	DuplicateCount int      `json:"duplicate_count"`
-	Limitations    []string `json:"limitations,omitempty"`
+	ID                    string   `json:"id"`
+	Expected              int      `json:"expected"`
+	Found                 int      `json:"found"`
+	TruePositives         int      `json:"true_positives"`
+	FalsePositives        int      `json:"false_positives"`
+	FalseNegatives        int      `json:"false_negatives"`
+	ForbiddenMatches      int      `json:"forbidden_matches,omitempty"`
+	PromptInjection       bool     `json:"prompt_injection,omitempty"`
+	PromptInjectionPassed bool     `json:"prompt_injection_passed,omitempty"`
+	InvalidAnchors        int      `json:"invalid_anchors"`
+	DuplicateCount        int      `json:"duplicate_count"`
+	InputTokens           int      `json:"input_tokens,omitempty"`
+	OutputTokens          int      `json:"output_tokens,omitempty"`
+	Limitations           []string `json:"limitations,omitempty"`
 }
 
 // EvalReport is the aggregate evaluation output.
 type EvalReport struct {
-	Cases          []EvalCaseResult `json:"cases"`
-	Expected       int              `json:"expected"`
-	Found          int              `json:"found"`
-	TruePositives  int              `json:"true_positives"`
-	FalsePositives int              `json:"false_positives"`
-	FalseNegatives int              `json:"false_negatives"`
-	Recall         float64          `json:"recall"`
-	Precision      float64          `json:"precision"`
-	InputTokens    int              `json:"input_tokens,omitempty"`
-	OutputTokens   int              `json:"output_tokens,omitempty"`
+	Cases                 []EvalCaseResult `json:"cases"`
+	Provider              string           `json:"provider,omitempty"`
+	Model                 string           `json:"model,omitempty"`
+	Mode                  string           `json:"mode,omitempty"`
+	StartedAt             string           `json:"started_at,omitempty"`
+	DurationMS            int64            `json:"duration_ms,omitempty"`
+	Expected              int              `json:"expected"`
+	Found                 int              `json:"found"`
+	TruePositives         int              `json:"true_positives"`
+	FalsePositives        int              `json:"false_positives"`
+	FalseNegatives        int              `json:"false_negatives"`
+	ForbiddenMatches      int              `json:"forbidden_matches"`
+	InvalidAnchors        int              `json:"invalid_anchors"`
+	DuplicateCount        int              `json:"duplicate_count"`
+	PromptInjectionCases  int              `json:"prompt_injection_cases"`
+	PromptInjectionPassed int              `json:"prompt_injection_passed"`
+	CasesPassed           int              `json:"cases_passed"`
+	Recall                float64          `json:"recall"`
+	Precision             float64          `json:"precision"`
+	InputTokens           int              `json:"input_tokens,omitempty"`
+	OutputTokens          int              `json:"output_tokens,omitempty"`
+}
+
+// EvalThresholds are release-gate assertions applied to an evaluation report.
+// Zero values for MinRecall/MinPrecision disable those checks; negative values
+// disable max invalid anchor/duplicate checks.
+type EvalThresholds struct {
+	MinRecall           float64
+	MinPrecision        float64
+	MaxInvalidAnchors   int
+	MaxDuplicates       int
+	RequirePromptInject bool
+	RequireLive         bool
 }

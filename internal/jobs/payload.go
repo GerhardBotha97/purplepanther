@@ -13,6 +13,9 @@ type ScanPullRequest struct {
 	BaseSHA        string `json:"base_sha"`
 	HeadRef        string `json:"head_ref,omitempty"`
 	BaseRef        string `json:"base_ref,omitempty"`
+	HeadRepoOwner  string `json:"head_repo_owner,omitempty"`
+	HeadRepoName   string `json:"head_repo_name,omitempty"`
+	HeadRepoFull   string `json:"head_repo_full_name,omitempty"`
 	Title          string `json:"title,omitempty"`
 	HTMLURL        string `json:"html_url,omitempty"`
 	Author         string `json:"author,omitempty"`
@@ -31,6 +34,7 @@ type ScanRepository struct {
 	Ref            string `json:"ref,omitempty"`
 	CommitSHA      string `json:"commit_sha,omitempty"`
 	Mode           string `json:"mode,omitempty"`
+	HistoryDepth   int    `json:"history_depth,omitempty"`
 }
 
 // ScanDemo requests a local demo scan without GitHub integration.
@@ -54,5 +58,8 @@ type RemediatePullRequest struct {
 	BaseSHA        string `json:"base_sha"`
 	HeadRef        string `json:"head_ref,omitempty"`
 	BaseRef        string `json:"base_ref,omitempty"`
+	HeadRepoOwner  string `json:"head_repo_owner,omitempty"`
+	HeadRepoName   string `json:"head_repo_name,omitempty"`
+	HeadRepoFull   string `json:"head_repo_full_name,omitempty"`
 	RemediationID  string `json:"remediation_id"`
 }

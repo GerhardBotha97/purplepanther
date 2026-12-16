@@ -54,6 +54,7 @@ type Request struct {
 	HeadRevision string
 	Diff         string
 	History      bool
+	MaxCommits   int
 	WorkDir      string
 	ConfigPath   string
 	HMACKey      string

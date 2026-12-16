@@ -72,11 +72,26 @@ Manager, CocoaPods, Pub, Mix/Hex, sbt.
 P2 inputs include container images, Terraform providers, and GitHub Actions
 dependencies.
 
-Discovery is implemented for the catalogued package managers. Inventory
-extraction is implemented for the ecosystems listed above; additional
-extraction, planning, and remediation adapters are the next build steps. The
-platform does not claim recovery/remediation maturity for an adapter until
-Levels 3–5 are implemented and tested.
+## Implementation status
+
+- Discovery is implemented for the catalogued package managers. Inventory
+  extraction is implemented for npm/yarn, Python (requirements, Pipfile.lock,
+  pyproject), Go Modules, Cargo, NuGet, Bundler, Composer, Maven
+  (`pom.xml`/`gradle.lockfile`), Swift, Pub, and Hex.
+- Deterministic fixed-version remediation adapters are implemented for npm
+  lockfiles/exact pins, requirements.txt, Go Modules (go.mod/go.sum),
+  Cargo.lock, Maven pom.xml/properties and gradle.lockfile, NuGet
+  packages.lock.json, Bundler Gemfile.lock, Composer composer.lock, Swift
+  Package.resolved, Dart pubspec.lock, Elixir mix.lock, and secret line removal.
+  Stale hashes/revisions are cleared where needed so the package manager
+  re-resolves the fixed version.
+- License metadata is extracted from Composer lockfiles, package-lock/Cargo
+  files, `licenses.json` package/ecosystem/PURL keys, and Syft artifacts;
+  common SPDX aliases and expressions with OR/AND/WITH exceptions are
+  normalized for policy evaluation.
+- Full Level 3–5 planning/simulation adapters for every ecosystem remain in
+  progress. The platform does not claim recovery/remediation maturity for an
+  adapter until Levels 3–5 are implemented and tested.
 
 ## Polyglot and monorepo model
 

@@ -120,17 +120,28 @@ mounts `./secrets` read-only at `/run/secrets`.
 
 ## Limitations in the current milestone
 
-- Baseline comparison and resolved-finding attribution are not implemented yet.
-- Fork PRs use the base repository's pull request diff and head SHA. A fork
-  commit that is not reachable through the base repository's pull-request refs
-  will fail the fetch and surface as a failed scan run. Automated fix PRs are
-  supported for same-repository pull request branches only.
-- Automated remediation covers fixed-version dependency updates for the
-  implemented lockfile adapters, removal of detected secret lines, and
-  model-generated line edits for AI SAST findings when a model is configured.
-  License policy findings remain manual follow-up items. The generated fix
-  commit is not yet build/test verified; AI-generated patches are bounded and
-  validated for shape and target, but still require normal pull request review.
-- The worker runs Betterleaks as a local process in the worker image; the
-  ephemeral scanner container runtime is the next isolation step.
-- AI SAST is advisory and has no live-model evaluation committed yet.
+- Fork PRs fetch the head revision from the fork repository when the payload or
+  pull request metadata identifies a fork, falling back to the base repository's
+  head SHA and `refs/pull/<number>/head`. Unreachable fork commits fail with a
+  clear fetch error instead of a generic tarball failure.
+- Automated remediation for same-repository pull requests opens a fix pull
+  request against the PR head branch. For fork pull requests, PurplePanther
+  builds a patch from the verified remediation diff and opens a fix pull
+  request against the base branch from the current base commit; direct pushes
+  to fork branches are not attempted. If the patch does not apply cleanly to
+  the base branch, remediation fails with the patch error and the Copy fix
+  prompt remains available.
+- Standalone PR verification checks run automatically on PR scans when a
+  repository has enabled verification projects; verification also still gates
+  Fix now remediation candidates.
+- Bounded Git history secret scanning is opt-in via
+  `PURPLEPANTHER_HISTORY_SCAN_DEPTH` or the repository scan API's
+  `history_depth` value.
+- Automated remediation covers fixed-version dependency updates for npm,
+  requirements.txt, Go Modules, Cargo, Maven (`pom.xml`/`gradle.lockfile`),
+  NuGet, Bundler, Composer, Swift, Pub, and Hex lockfiles, removal of detected
+  secret lines, and model-generated line edits for AI SAST findings when a
+  model is configured.
+- AI SAST is advisory and has no live-model evaluation recorded yet; the
+  expanded evaluation corpus, prompt-injection regression, gating flags, and
+  live script are implemented.

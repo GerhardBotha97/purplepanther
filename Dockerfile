@@ -50,7 +50,7 @@ CMD ["serve"]
 # Production worker: no Docker socket, no scanner binaries. Scans are executed
 # by scanner-runner in ephemeral, hardened containers.
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS worker
-RUN apk add --no-cache ca-certificates tzdata
+RUN apk add --no-cache ca-certificates tzdata git
 COPY --from=build /out/purplepanther /usr/local/bin/purplepanther
 WORKDIR /app
 ENTRYPOINT ["/usr/local/bin/purplepanther"]

@@ -46,13 +46,24 @@ func ParseSyftJSON(data []byte, sourceFile string) ([]Package, error) {
 			}
 		}
 		ecosystem = ecosystemFromPURL(artifact.PURL, artifact.Type)
-		license := ""
+		licenses := make([]string, 0, len(artifact.Licenses))
 		for _, item := range artifact.Licenses {
-			if strings.TrimSpace(item.Value) != "" {
-				license = strings.TrimSpace(item.Value)
-				break
+			value := strings.TrimSpace(item.Value)
+			if value == "" {
+				continue
+			}
+			duplicate := false
+			for _, existing := range licenses {
+				if strings.EqualFold(existing, value) {
+					duplicate = true
+					break
+				}
+			}
+			if !duplicate {
+				licenses = append(licenses, value)
 			}
 		}
+		license := strings.Join(licenses, " OR ")
 		pkg := Package{
 			Ecosystem: ecosystem, Name: name, Version: version,
 			PURL: artifact.PURL, License: license, Scope: "runtime",
@@ -90,6 +101,14 @@ func ecosystemFromPURL(purl, syftType string) string {
 				return "RubyGems"
 			case "composer":
 				return "Packagist"
+			case "swift", "swiftpm":
+				return "SwiftURL"
+			case "pub":
+				return "Pub"
+			case "hex":
+				return "Hex"
+			case "hackage":
+				return "Hackage"
 			default:
 				if purlType != "" {
 					return purlType

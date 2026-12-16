@@ -35,7 +35,7 @@ func Evaluate(inventory sca.Inventory, policy Policy) []Finding {
 	var out []Finding
 	for _, pkg := range inventory.Packages {
 		expression := strings.TrimSpace(pkg.License)
-		if expression == "" {
+		if expression == "" || !usableLicenseExpression(expression) {
 			out = append(out, Finding{
 				Package:  pkg,
 				Status:   "missing",
@@ -65,11 +65,27 @@ func Evaluate(inventory sca.Inventory, policy Policy) []Finding {
 	return out
 }
 
+func usableLicenseExpression(expression string) bool {
+	trimmed := strings.TrimSpace(expression)
+	if trimmed == "" || strings.EqualFold(trimmed, "NOASSERTION") || strings.EqualFold(trimmed, "NONE") ||
+		strings.EqualFold(trimmed, "UNKNOWN") {
+		return false
+	}
+	upper := strings.ToUpper(trimmed)
+	if strings.HasPrefix(upper, "SEE LICENSE IN ") {
+		return false
+	}
+	if strings.HasPrefix(upper, "LICENSEREF-") && !strings.Contains(trimmed, " ") {
+		return false
+	}
+	return true
+}
+
 func evaluate(expression string, policy Policy) (bool, string) {
 	expression = strings.ReplaceAll(expression, "(", "")
 	expression = strings.ReplaceAll(expression, ")", "")
 	expression = strings.TrimSpace(expression)
-	if expression == "" || strings.EqualFold(expression, "NOASSERTION") || strings.EqualFold(expression, "NONE") {
+	if !usableLicenseExpression(expression) {
 		return false, "license expression has no usable identifier"
 	}
 
@@ -92,15 +108,29 @@ func evaluate(expression string, policy Policy) (bool, string) {
 		return true, ""
 	}
 
-	id := normalizeLicenseID(strings.TrimSpace(strings.TrimSuffix(expression, "+")))
+	// SPDX license exceptions modify the base license; apply policy to the
+	// base identifier unless the full expression is explicitly listed.
+	base := expression
+	if index := strings.Index(strings.ToUpper(expression), " WITH "); index > 0 {
+		base = strings.TrimSpace(expression[:index])
+	}
+	id := normalizeLicenseID(strings.TrimSpace(strings.TrimSuffix(base, "+")))
 	for _, denied := range policy.Deny {
-		if strings.EqualFold(id, denied) || strings.EqualFold(strings.TrimSuffix(id, "+"), strings.TrimSuffix(denied, "+")) {
+		deniedID := normalizeLicenseID(denied)
+		if strings.EqualFold(id, deniedID) || strings.EqualFold(strings.TrimSuffix(id, "+"), strings.TrimSuffix(deniedID, "+")) {
 			return false, "license " + id + " is denied by policy"
 		}
 	}
 	if len(policy.Allow) > 0 {
 		for _, allowed := range policy.Allow {
-			if strings.EqualFold(id, allowed) {
+			allowedID := normalizeLicenseID(allowed)
+			if strings.EqualFold(id, allowedID) {
+				return true, ""
+			}
+		}
+		full := normalizeLicenseID(expression)
+		for _, allowed := range policy.Allow {
+			if strings.EqualFold(full, normalizeLicenseID(allowed)) {
 				return true, ""
 			}
 		}
@@ -115,26 +145,50 @@ func normalizeLicenseID(value string) string {
 	trimmed := strings.TrimSpace(value)
 	key := strings.ToLower(strings.Join(strings.Fields(trimmed), " "))
 	switch key {
-	case "mit", "mit license", "the mit license":
+	case "mit", "mit license", "the mit license", "expat":
 		return "MIT"
-	case "apache 2", "apache 2.0", "apache-2.0", "apache license 2.0", "apache license, version 2.0":
+	case "apache 2", "apache 2.0", "apache-2", "apache-2.0", "apache license 2.0", "apache license, version 2.0", "asl 2.0":
 		return "Apache-2.0"
-	case "bsd 3-clause", "bsd-3-clause", "new bsd", "modified bsd":
+	case "bsd 3-clause", "bsd-3-clause", "3-clause bsd", "new bsd", "modified bsd":
 		return "BSD-3-Clause"
-	case "bsd 2-clause", "bsd-2-clause", "simplified bsd":
+	case "bsd 2-clause", "bsd-2-clause", "2-clause bsd", "simplified bsd":
 		return "BSD-2-Clause"
-	case "agpl-3.0", "agpl-3.0-only", "gnu affero general public license v3.0", "gnu agpl v3.0":
+	case "agpl-3.0", "agpl-3.0-only", "agplv3", "gnu affero general public license v3.0", "gnu agpl v3.0":
 		return "AGPL-3.0-only"
-	case "gpl-3.0", "gpl-3.0-only", "gnu general public license v3.0":
+	case "agpl-3.0-or-later", "agplv3+":
+		return "AGPL-3.0-or-later"
+	case "gpl-2.0", "gpl-2.0-only", "gplv2", "gnu general public license v2.0":
+		return "GPL-2.0-only"
+	case "gpl-2.0-or-later", "gplv2+":
+		return "GPL-2.0-or-later"
+	case "gpl-3.0", "gpl-3.0-only", "gplv3", "gnu general public license v3.0":
 		return "GPL-3.0-only"
-	case "lgpl-3.0", "lgpl-3.0-only", "gnu lesser general public license v3.0":
+	case "gpl-3.0-or-later", "gplv3+":
+		return "GPL-3.0-or-later"
+	case "lgpl-2.1", "lgpl-2.1-only", "lgplv2.1":
+		return "LGPL-2.1-only"
+	case "lgpl-2.1-or-later", "lgplv2.1+":
+		return "LGPL-2.1-or-later"
+	case "lgpl-3.0", "lgpl-3.0-only", "lgplv3", "gnu lesser general public license v3.0":
 		return "LGPL-3.0-only"
-	case "mpl-2.0", "mozilla public license 2.0":
+	case "lgpl-3.0-or-later", "lgplv3+":
+		return "LGPL-3.0-or-later"
+	case "mpl-2.0", "mpl 2.0", "mozilla public license 2.0":
 		return "MPL-2.0"
-	case "isc", "isc license":
+	case "isc", "isc license", "isc license (iscl)":
 		return "ISC"
 	case "unlicense", "the unlicense":
 		return "Unlicense"
+	case "cc0", "cc0 1.0", "cc0-1.0":
+		return "CC0-1.0"
+	case "zlib", "zlib license":
+		return "Zlib"
+	case "wtfpl", "wtfpl license":
+		return "WTFPL"
+	case "python-2.0", "psf-2.0", "python software foundation license":
+		return "Python-2.0"
+	case "postgresql", "postgresql license":
+		return "PostgreSQL"
 	default:
 		return trimmed
 	}

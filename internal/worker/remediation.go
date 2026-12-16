@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/purplepanther/purplepanther/internal/fetch"
 	"github.com/purplepanther/purplepanther/internal/github"
 	"github.com/purplepanther/purplepanther/internal/jobs"
 	"github.com/purplepanther/purplepanther/internal/remediate"
@@ -54,6 +53,31 @@ func (w *worker) runRemediation(ctx context.Context, log *slog.Logger, job *stor
 		return fail(nil, fmt.Errorf("get installation token: %w", err))
 	}
 	token = installationToken
+	pr, err := w.opts.GitHub.GetPullRequest(ctx, payload.Owner, payload.Repo, payload.Number, token)
+	if err != nil {
+		return fail(nil, fmt.Errorf("read pull request: %w", err))
+	}
+	headFull := strings.TrimSpace(payload.HeadRepoFull)
+	headOwner, headName := strings.TrimSpace(payload.HeadRepoOwner), strings.TrimSpace(payload.HeadRepoName)
+	if pr.Head.Repo != nil {
+		if full := strings.TrimSpace(pr.Head.Repo.FullName); full != "" {
+			headFull = full
+		}
+		if headOwner == "" {
+			headOwner = strings.TrimSpace(pr.Head.Repo.Owner.Login)
+		}
+		if headName == "" {
+			headName = strings.TrimSpace(pr.Head.Repo.Name)
+		}
+	}
+	if (headOwner == "" || headName == "") && headFull != "" {
+		headOwner, headName = splitRepoFullName(headFull)
+	}
+	if headFull == "" && headOwner != "" && headName != "" {
+		headFull = headOwner + "/" + headName
+	}
+	baseFull := strings.TrimSpace(payload.Owner) + "/" + strings.TrimSpace(payload.Repo)
+	isFork := headFull != "" && !strings.EqualFold(headFull, baseFull)
 
 	scanFindings, err := w.st.ListScanRunFindings(ctx, rm.ScanRunID)
 	if err != nil {
@@ -91,7 +115,7 @@ func (w *worker) runRemediation(ctx context.Context, log *slog.Logger, job *stor
 
 	workspace := filepath.Join(w.opts.WorkspaceDir, "remediation-"+job.ID)
 	defer os.RemoveAll(workspace)
-	if err := w.fetchRevisionWorkspace(ctx, payload.Owner, payload.Repo, payload.HeadSHA, token, workspace); err != nil {
+	if _, err := w.fetchPullRequestRevisionWorkspace(ctx, log, payload.Owner, payload.Repo, payload.Number, payload.HeadSHA, headOwner, headName, headFull, token, workspace); err != nil {
 		return fail(nil, fmt.Errorf("prepare remediation workspace: %w", err))
 	}
 	verificationConfig, err := w.st.GetVerificationConfig(ctx, payload.RepositoryID)
@@ -100,10 +124,11 @@ func (w *worker) runRemediation(ctx context.Context, log *slog.Logger, job *stor
 	}
 	verificationEnabled := verificationConfig.Enabled && len(verificationConfig.Projects) > 0
 	baselineWorkspace := filepath.Join(w.opts.WorkspaceDir, "remediation-baseline-"+job.ID)
-	if verificationEnabled {
+	needsBaseline := verificationEnabled || isFork
+	if needsBaseline {
 		defer os.RemoveAll(baselineWorkspace)
 		if err := copyWorkspaceTree(workspace, baselineWorkspace); err != nil {
-			return fail(nil, fmt.Errorf("prepare baseline verification workspace: %w", err))
+			return fail(nil, fmt.Errorf("prepare baseline workspace: %w", err))
 		}
 	}
 	result, err := remediate.ApplyWithSAST(workspace, findings, w.sastRemediationFixer(ctx, log, rm, workspace))
@@ -166,26 +191,17 @@ func (w *worker) runRemediation(ctx context.Context, log *slog.Logger, job *stor
 	fixPRNumber := 0
 	fixPRURL := ""
 	if result.FixedCount > 0 {
-		pr, err := w.opts.GitHub.GetPullRequest(ctx, payload.Owner, payload.Repo, payload.Number, token)
-		if err != nil {
-			return fail(&result, fmt.Errorf("read pull request: %w", err))
-		}
-		if pr.Head.Repo != nil && pr.Head.Repo.FullName != "" && !strings.EqualFold(pr.Head.Repo.FullName, payload.Owner+"/"+payload.Repo) {
-			return fail(&result, errors.New("automated fixes for fork pull requests are not supported yet"))
-		}
 		headRef := pr.Head.Ref
 		if headRef == "" {
 			headRef = payload.HeadRef
 		}
-		if headRef == "" {
-			return fail(&result, errors.New("pull request head branch is unknown"))
+		baseRef := pr.Base.Ref
+		if baseRef == "" {
+			baseRef = payload.BaseRef
 		}
 		parentSHA := payload.HeadSHA
 		if parentSHA == "" {
 			parentSHA = pr.Head.SHA
-		}
-		if parentSHA == "" {
-			return fail(&result, errors.New("pull request head revision is unknown"))
 		}
 		branchName = "purplepanther/fix-" + shortRemediationID(rm.ID)
 
@@ -196,8 +212,49 @@ func (w *worker) runRemediation(ctx context.Context, log *slog.Logger, job *stor
 		if found {
 			fixPRNumber = existingPR.Number
 			fixPRURL = existingPR.HTMLURL
+		} else if isFork {
+			baseSHA := strings.TrimSpace(payload.BaseSHA)
+			if baseRef != "" {
+				if resolved, resolveErr := w.opts.GitHub.CommitSHA(ctx, payload.Owner, payload.Repo, baseRef, token); resolveErr == nil && resolved != "" {
+					baseSHA = resolved
+				}
+			}
+			if baseSHA == "" {
+				baseSHA = strings.TrimSpace(pr.Base.SHA)
+			}
+			if baseSHA == "" {
+				return fail(&result, errors.New("pull request base revision is unknown for fork remediation"))
+			}
+			if baseRef == "" {
+				return fail(&result, errors.New("pull request base branch is unknown for fork remediation"))
+			}
+			patch, patchErr := generateWorkspacePatch(ctx, baselineWorkspace, workspace, result.ChangedFiles)
+			if patchErr != nil {
+				return fail(&result, fmt.Errorf("build fork remediation patch: %w", patchErr))
+			}
+			baseWorkspace := filepath.Join(w.opts.WorkspaceDir, "remediation-base-"+job.ID)
+			defer os.RemoveAll(baseWorkspace)
+			if err := w.fetchRevisionWorkspace(ctx, payload.Owner, payload.Repo, baseSHA, token, baseWorkspace); err != nil {
+				return fail(&result, fmt.Errorf("prepare fork base workspace: %w", err))
+			}
+			if err := applyWorkspacePatch(ctx, baseWorkspace, patch); err != nil {
+				return fail(&result, fmt.Errorf("fork remediation patch could not apply cleanly to the base branch: %w", err))
+			}
+			note := fmt.Sprintf("PurplePanther opened this fix pull request against `%s` because pull request #%d comes from fork `%s`. It contains only the automated remediation patch applied to the base revision; review it alongside the fork pull request.", baseRef, payload.Number, headFull)
+			fixPR, err := w.createFixPullRequest(ctx, log, payload, rm, result, baseWorkspace, token, branchName, baseRef, baseSHA, verification, note)
+			if err != nil {
+				return fail(&result, err)
+			}
+			fixPRNumber = fixPR.Number
+			fixPRURL = fixPR.HTMLURL
 		} else {
-			fixPR, err := w.createFixPullRequest(ctx, log, payload, rm, result, workspace, token, branchName, headRef, parentSHA, verification)
+			if headRef == "" {
+				return fail(&result, errors.New("pull request head branch is unknown"))
+			}
+			if parentSHA == "" {
+				return fail(&result, errors.New("pull request head revision is unknown"))
+			}
+			fixPR, err := w.createFixPullRequest(ctx, log, payload, rm, result, workspace, token, branchName, headRef, parentSHA, verification, "")
 			if err != nil {
 				return fail(&result, err)
 			}
@@ -276,36 +333,7 @@ func (w *worker) failRemediation(ctx context.Context, log *slog.Logger, rm store
 	return cause
 }
 
-func (w *worker) fetchRevisionWorkspace(ctx context.Context, owner, repo, sha, token, workspace string) error {
-	if err := os.MkdirAll(workspace, 0o750); err != nil {
-		return fmt.Errorf("create workspace: %w", err)
-	}
-	tarball, err := os.CreateTemp("", "purplepanther-remediation-*.tar.gz")
-	if err != nil {
-		return fmt.Errorf("create tarball temp file: %w", err)
-	}
-	tarballPath := tarball.Name()
-	defer os.Remove(tarballPath)
-	if err := w.opts.GitHub.DownloadTarball(ctx, owner, repo, sha, token, tarball); err != nil {
-		_ = tarball.Close()
-		return fmt.Errorf("download revision tarball: %w", err)
-	}
-	if err := tarball.Close(); err != nil {
-		return fmt.Errorf("close tarball: %w", err)
-	}
-	archive, err := os.Open(tarballPath)
-	if err != nil {
-		return fmt.Errorf("open tarball: %w", err)
-	}
-	extractErr := fetch.ExtractTarGz(archive, workspace, fetch.DefaultLimits)
-	_ = archive.Close()
-	if extractErr != nil {
-		return fmt.Errorf("extract revision tarball: %w", extractErr)
-	}
-	return nil
-}
-
-func (w *worker) createFixPullRequest(ctx context.Context, log *slog.Logger, payload jobs.RemediatePullRequest, rm store.Remediation, result remediate.Result, workspace, token, branchName, baseRef, parentSHA string, verification *verify.Run) (github.PullRequestInfo, error) {
+func (w *worker) createFixPullRequest(ctx context.Context, log *slog.Logger, payload jobs.RemediatePullRequest, rm store.Remediation, result remediate.Result, workspace, token, branchName, baseRef, parentSHA string, verification *verify.Run, note string) (github.PullRequestInfo, error) {
 	parentTreeSHA, err := w.opts.GitHub.GetCommitTreeSHA(ctx, payload.Owner, payload.Repo, token, parentSHA)
 	if err != nil {
 		return github.PullRequestInfo{}, fmt.Errorf("read revision tree: %w", err)
@@ -355,11 +383,15 @@ func (w *worker) createFixPullRequest(ctx context.Context, log *slog.Logger, pay
 		}
 	}
 	consoleURL := strings.TrimRight(w.opts.PublicURL, "/") + "/#remediations"
+	body := remediationPullRequestBody(payload.Number, rm.HeadRevision, result, rm.Items, consoleURL, verification)
+	if strings.TrimSpace(note) != "" {
+		body = strings.TrimSpace(note) + "\n\n" + body
+	}
 	pr, err := w.opts.GitHub.CreatePullRequest(ctx, payload.Owner, payload.Repo, token, github.CreatePullRequestRequest{
 		Title: fmt.Sprintf("fix: PurplePanther remediation for PR #%d", payload.Number),
 		Head:  branchName,
 		Base:  baseRef,
-		Body:  remediationPullRequestBody(payload.Number, rm.HeadRevision, result, rm.Items, consoleURL, verification),
+		Body:  body,
 	})
 	if err != nil {
 		return github.PullRequestInfo{}, fmt.Errorf("open fix pull request: %w", err)

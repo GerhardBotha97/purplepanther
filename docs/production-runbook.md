@@ -127,13 +127,48 @@
     error stats. A missing database produces an explicit incomplete-coverage
     limitation (`scanners.osv`) rather than a clean result.
   - `GET /api/v1/scan-runs` exposes `coverage.scanners.osv` alongside
-    `secrets` and `syft` metadata, plus `coverage.attribution`
-    (`new`/`existing`/`resolved`, scope `full` or `pull_request`).
+    `secrets`, `secrets_history` (when history depth is enabled), and `syft`
+    metadata, plus `coverage.attribution` (`new`/`existing`/`resolved`, scope
+    `full` or `pull_request`) and `coverage.verification` for PR verification
+    checks.
 - **Scheduled scans**: set `PURPLEPANTHER_SCHEDULED_SCAN_INTERVAL` (for example
   `6h`; disabled by default when unset or `0`) to enqueue standard scans for
   active repositories, least-recently-scanned first. Limit per cycle with
   `PURPLEPANTHER_SCHEDULED_SCAN_LIMIT` (default 100, max 1000). Jobs deduplicate
   while queued/running.
+- **Bounded Git history secret scanning**: set
+  `PURPLEPANTHER_HISTORY_SCAN_DEPTH` (default `0`/off, max `5000`) to have
+  repository scans create a bounded shallow clone and run Betterleaks git mode
+  through the scanner runner. Per-request override is
+  `POST /api/v1/repositories/{id}/scan` with `{"history_depth":N}`. Findings
+  include commit evidence and coverage is recorded under
+  `coverage.scanners.secrets_history` (depth, outcome, duration, limitations).
+  Historical findings are not auto-remediated by current-tree reconciliation.
+  The worker image includes `git` for shallow clones; scanner containers remain
+  network-disabled with a read-only workspace.
+- **Standalone PR verification**: configure verification projects per
+  repository (`PUT /api/v1/repositories/{id}/verification`). PR scans run
+  baseline/candidate verification on the verification runner, publish the
+  `PurplePanther Verification` check (configurable with
+  `PURPLEPANTHER_GITHUB_VERIFICATION_CHECK_NAME`), include status in the PR
+  comment, and persist runs listed at
+  `GET /api/v1/repositories/{id}/verification/runs` (filter with
+  `scan_run_id`). Baseline failures are reported as `neutral`; candidate test
+  failures and runner errors publish `failure`.
+- **Fork pull requests**: PR scans resolve fork head metadata from webhook
+  payloads/PR API, try the fork repository tarball, then the base repository
+  head SHA and `refs/pull/<number>/head`. Unreachable fork commits surface a
+  clear scan error. Fix now remediation for forks builds a patch from the
+  verified fork-head fixes and opens a fix PR against the current base branch
+  commit (it does not push to the fork branch); if the patch conflicts with the
+  base branch, remediation fails and Copy fix remains available.
+- **AI SAST live evaluation**: run `scripts/eval-ai-sast-live.sh` with
+  `PURPLEPANTHER_AI_BASE_URL`, `PURPLEPANTHER_AI_MODEL`, and provider
+  credentials configured. The script enforces `--require-live`,
+  `--require-prompt-injection`, recall/precision thresholds, zero invalid
+  anchors, and zero duplicates, and writes a report under
+  `eval/ai-sast/results/` (not committed). Mock regression runs via
+  `make eval-mock`.
 - **Load smoke test**: run `python3 scripts/load-test.py --url
   http://localhost:8080 --duration 30 --concurrency 16` against a staging
   stack; it exercises `/readyz` and `/api/v1/version` and exits non-zero on

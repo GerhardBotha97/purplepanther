@@ -27,6 +27,8 @@ type CommentData struct {
 	PullRequestNumber    int
 	HeadRevision         string
 	Findings             []CommentFinding
+	VerificationStatus   string
+	VerificationSummary  string
 	RemediationID        string
 	RemediationStatus    string
 	ActionURL            string
@@ -157,6 +159,15 @@ func RenderComment(data CommentData) string {
 		b.WriteString("**Remediation failed** — " + message + "\n")
 	case "cancelled":
 		b.WriteString("**Remediation superseded** — a newer revision of this pull request has a newer review comment.\n")
+	}
+
+	if strings.TrimSpace(data.VerificationStatus) != "" {
+		b.WriteString("\n### Verification\n\n")
+		b.WriteString(fmt.Sprintf("- **Status:** `%s`", mdCell(data.VerificationStatus)))
+		if strings.TrimSpace(data.VerificationSummary) != "" {
+			b.WriteString(" — " + mdCell(data.VerificationSummary))
+		}
+		b.WriteString("\n")
 	}
 
 	updated := data.UpdatedAt

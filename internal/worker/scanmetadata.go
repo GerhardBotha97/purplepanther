@@ -15,6 +15,7 @@ type scanExecutionMetadata struct {
 	ScannerVersion string   `json:"scanner_version,omitempty"`
 	CoverageStatus string   `json:"coverage_status,omitempty"`
 	DurationMS     int64    `json:"duration_ms,omitempty"`
+	HistoryDepth   int      `json:"history_depth,omitempty"`
 	Limitations    []string `json:"limitations,omitempty"`
 }
 

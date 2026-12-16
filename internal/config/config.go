@@ -30,6 +30,7 @@ type Config struct {
 	WorkerID              string
 	ScheduledScanInterval time.Duration
 	ScheduledScanLimit    int
+	HistoryScanDepth      int
 	WorkspaceDir          string
 	DemoRoot              string
 	DataDir               string
@@ -44,24 +45,25 @@ type Config struct {
 	AICostInputPer1M  float64
 	AICostOutputPer1M float64
 
-	GitHubAppID           int64
-	GitHubPrivateKey      string
-	GitHubWebhookSecret   string
-	GitHubAPIURL          string
-	GitHubCheckName       string
-	GitHubAICheckName     string
-	PublicURL             string
-	BetterleaksBinary     string
-	SecretHMACKey         string
-	SecretsMode           string
-	SyftMode              string
-	OSVScannerMode        string
-	OSVScannerBinary      string
-	OSVScannerTimeout     time.Duration
-	OSVDatabaseDir        string
-	OSVDatabaseURL        string
-	OSVDatabaseEcosystems string
-	OSVDatabaseTimeout    time.Duration
+	GitHubAppID                 int64
+	GitHubPrivateKey            string
+	GitHubWebhookSecret         string
+	GitHubAPIURL                string
+	GitHubCheckName             string
+	GitHubAICheckName           string
+	GitHubVerificationCheckName string
+	PublicURL                   string
+	BetterleaksBinary           string
+	SecretHMACKey               string
+	SecretsMode                 string
+	SyftMode                    string
+	OSVScannerMode              string
+	OSVScannerBinary            string
+	OSVScannerTimeout           time.Duration
+	OSVDatabaseDir              string
+	OSVDatabaseURL              string
+	OSVDatabaseEcosystems       string
+	OSVDatabaseTimeout          time.Duration
 
 	NotifyWebhookURL string
 	NotifySlackURL   string
@@ -144,6 +146,7 @@ func Load() (Config, error) {
 		GitHubAPIURL:                  env("PURPLEPANTHER_GITHUB_API_URL", "https://api.github.com"),
 		GitHubCheckName:               env("PURPLEPANTHER_GITHUB_CHECK_NAME", "PurplePanther Security"),
 		GitHubAICheckName:             env("PURPLEPANTHER_GITHUB_AI_CHECK_NAME", "PurplePanther AI SAST"),
+		GitHubVerificationCheckName:   env("PURPLEPANTHER_GITHUB_VERIFICATION_CHECK_NAME", "PurplePanther Verification"),
 		PublicURL:                     env("PURPLEPANTHER_PUBLIC_URL", "http://localhost:8080"),
 		BetterleaksBinary:             env("PURPLEPANTHER_BETTERLEAKS_BINARY", "betterleaks"),
 		SecretHMACKey:                 env("PURPLEPANTHER_SECRET_HMAC_KEY", ""),
@@ -205,6 +208,12 @@ func Load() (Config, error) {
 	}
 	if cfg.ScheduledScanLimit > 1000 {
 		return Config{}, fmt.Errorf("PURPLEPANTHER_SCHEDULED_SCAN_LIMIT must be at most 1000")
+	}
+	if cfg.HistoryScanDepth, err = envInt("PURPLEPANTHER_HISTORY_SCAN_DEPTH", 0); err != nil {
+		return Config{}, err
+	}
+	if cfg.HistoryScanDepth > 5000 {
+		return Config{}, fmt.Errorf("PURPLEPANTHER_HISTORY_SCAN_DEPTH must be at most 5000")
 	}
 	if cfg.AITimeout, err = envDuration("PURPLEPANTHER_AI_TIMEOUT", 2*time.Minute); err != nil {
 		return Config{}, err

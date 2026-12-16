@@ -4,6 +4,7 @@
 secrets/
 bin/
 coverage.out
+eval/ai-sast/results/
 *.test
 web/node_modules/
 web/dist/

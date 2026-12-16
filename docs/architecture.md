@@ -68,12 +68,23 @@ details are in [scanner-isolation.md](./scanner-isolation.md). Production
 Compose uses [compose.prod.yaml](../compose.prod.yaml) and the
 [production runbook](./production-runbook.md).
 
-## Deliberate limits in the first implementation
+## Deliberate limits
 
-- AI SAST is a single bounded context pass plus anchor validation. The read-only
-  tool registry, verification pass, and code graph are milestone work.
+- The evaluator supports bounded read-only tools, a verification pass, and a
+  versioned corpus with prompt-injection regression cases; a pinned live-model
+  release evaluation still needs operator credentials and must be recorded
+  before enabling AI SAST broadly.
+- Fork remediation opens a patch PR against the base branch rather than pushing
+  to fork branches. Standalone PR verification requires operator-configured
+  projects and a reachable verification runner.
+- The production scanner and verification runners still mount a Docker socket
+  and should be isolated on dedicated hosts or restricted/rootless daemons.
+- Bounded Git history scanning is opt-in; scheduled scans and PR/comment
+  publication remain advisory unless repository blocking policy or GitHub
+  branch protection/rulesets require the checks.
 - The Betterleaks adapter targets the v2 report schema. The pinned release and
   report schema are configuration, not an implicit upgrade.
-- The worker does not yet implement repository fetch or scan jobs; the first
-  slice proves the queue, API, console, AI evaluation harness, and secret
-  adapter contract.
+- The worker implements repository fetch, PR scan, deployment, AI SAST,
+  supply-chain, history, and remediation jobs; the remaining release gates are
+  live-model evaluation evidence, OIDC/SSO, production deployment drills, and
+  release/legal review.

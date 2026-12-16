@@ -159,6 +159,31 @@ func (c *Client) ListInstallationRepositories(ctx context.Context, installationI
 	return all, nil
 }
 
+// CloneURL returns the HTTPS Git clone URL for a repository. It maps the
+// GitHub API base URL to the corresponding Git host for GitHub.com and
+// GitHub Enterprise Server deployments.
+func (c *Client) CloneURL(owner, repo string) string {
+	base := strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
+	if base == "" {
+		base = defaultAPI
+	}
+	parsed, err := url.Parse(base)
+	if err == nil && parsed.Scheme != "" && parsed.Host != "" {
+		path := strings.TrimRight(parsed.Path, "/")
+		if strings.HasSuffix(path, "/api/v3") {
+			path = strings.TrimSuffix(path, "/api/v3")
+		} else if strings.HasSuffix(path, "/api") {
+			path = strings.TrimSuffix(path, "/api")
+		}
+		if strings.EqualFold(parsed.Host, "api.github.com") {
+			parsed.Host = "github.com"
+			path = ""
+		}
+		return fmt.Sprintf("%s://%s%s/%s/%s.git", parsed.Scheme, parsed.Host, path, url.PathEscape(owner), url.PathEscape(repo))
+	}
+	return fmt.Sprintf("https://github.com/%s/%s.git", url.PathEscape(owner), url.PathEscape(repo))
+}
+
 // CommitSHA resolves a branch, tag, or commit reference to a commit SHA.
 func (c *Client) CommitSHA(ctx context.Context, owner, repo, ref, token string) (string, error) {
 	path := fmt.Sprintf("/repos/%s/%s/commits/%s", url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(ref))
@@ -202,7 +227,7 @@ func (c *Client) PullRequestDiff(ctx context.Context, owner, repo string, number
 
 // DownloadTarball streams a repository tarball for a revision.
 func (c *Client) DownloadTarball(ctx context.Context, owner, repo, ref, token string, dst io.Writer) error {
-	path := fmt.Sprintf("/repos/%s/%s/tarball/%s", url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(ref))
+	path := fmt.Sprintf("/repos/%s/%s/tarball/%s", url.PathEscape(owner), url.PathEscape(repo), escapeGitRefPath(ref))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+path, nil)
 	if err != nil {
 		return err

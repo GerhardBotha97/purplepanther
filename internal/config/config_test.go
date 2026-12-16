@@ -18,6 +18,7 @@ func clearConfigEnv(t *testing.T) {
 		"PURPLEPANTHER_SYFT_MODE",
 		"PURPLEPANTHER_SCHEDULED_SCAN_INTERVAL",
 		"PURPLEPANTHER_SCHEDULED_SCAN_LIMIT",
+		"PURPLEPANTHER_HISTORY_SCAN_DEPTH",
 		"PURPLEPANTHER_OSV_SCANNER_MODE",
 		"PURPLEPANTHER_OSV_SCANNER_BINARY",
 		"PURPLEPANTHER_OSV_SCANNER_TIMEOUT",
@@ -73,8 +74,8 @@ func TestLoadDefaultsToLocalWithoutRunnerURL(t *testing.T) {
 	if cfg.RunnerScannerImageOSV != "purplepanther-scanner-osv:v2.7.1-local" || cfg.RunnerOSVTimeout != 2*time.Minute {
 		t.Fatalf("unexpected OSV runner defaults: image=%q timeout=%s", cfg.RunnerScannerImageOSV, cfg.RunnerOSVTimeout)
 	}
-	if cfg.ScheduledScanInterval != 0 || cfg.ScheduledScanLimit != 100 {
-		t.Fatalf("unexpected scheduled scan defaults: interval=%s limit=%d", cfg.ScheduledScanInterval, cfg.ScheduledScanLimit)
+	if cfg.ScheduledScanInterval != 0 || cfg.ScheduledScanLimit != 100 || cfg.HistoryScanDepth != 0 {
+		t.Fatalf("unexpected scheduled/history scan defaults: interval=%s limit=%d history=%d", cfg.ScheduledScanInterval, cfg.ScheduledScanLimit, cfg.HistoryScanDepth)
 	}
 	if cfg.RunnerScanConcurrency != 1 || cfg.RunnerScanTimeout != 2*time.Minute {
 		t.Fatalf("unexpected scan defaults: concurrency=%d timeout=%s", cfg.RunnerScanConcurrency, cfg.RunnerScanTimeout)
@@ -174,6 +175,23 @@ func TestLoadRunnerLifecycleTLSAndTokenFiles(t *testing.T) {
 	}
 	if cfg.RunnerClientCAFile != "/run/secrets/ca.crt" || cfg.RunnerClientCertFile != "/run/secrets/client.crt" || cfg.RunnerClientKeyFile != "/run/secrets/client.key" {
 		t.Fatalf("client TLS config not loaded: %+v", cfg)
+	}
+}
+
+func TestLoadRejectsOverCapHistoryScanDepth(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("PURPLEPANTHER_HISTORY_SCAN_DEPTH", "5001")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected over-cap history scan depth to fail")
+	}
+	clearConfigEnv(t)
+	t.Setenv("PURPLEPANTHER_HISTORY_SCAN_DEPTH", "250")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.HistoryScanDepth != 250 {
+		t.Fatalf("HistoryScanDepth = %d, want 250", cfg.HistoryScanDepth)
 	}
 }
 

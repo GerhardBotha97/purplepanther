@@ -40,6 +40,9 @@ type Remediation struct {
 	BaseRevision         string            `json:"base_revision,omitempty"`
 	HeadRef              string            `json:"head_ref,omitempty"`
 	BaseRef              string            `json:"base_ref,omitempty"`
+	HeadRepoOwner        string            `json:"head_repo_owner,omitempty"`
+	HeadRepoName         string            `json:"head_repo_name,omitempty"`
+	HeadRepoFullName     string            `json:"head_repo_full_name,omitempty"`
 	Trigger              string            `json:"trigger"`
 	Status               string            `json:"status"`
 	RequestedBy          string            `json:"requested_by,omitempty"`
@@ -90,6 +93,9 @@ type RemediationOfferInput struct {
 	BaseRevision      string
 	HeadRef           string
 	BaseRef           string
+	HeadRepoOwner     string
+	HeadRepoName      string
+	HeadRepoFullName  string
 	Summary           string
 	Items             []RemediationItem
 }
@@ -191,11 +197,16 @@ func (s *Store) UpsertRemediationOffer(ctx context.Context, input RemediationOff
 				base_revision = NULLIF($3, ''),
 				head_ref = NULLIF($4, ''),
 				base_ref = NULLIF($5, ''),
-				findings_count = $6,
-				summary = NULLIF($7, ''),
+				head_repo_owner = NULLIF($6, ''),
+				head_repo_name = NULLIF($7, ''),
+				head_repo_full_name = NULLIF($8, ''),
+				findings_count = $9,
+				summary = NULLIF($10, ''),
 				updated_at = now()
 			WHERE id = $1
-		`, id, input.ScanRunID, input.BaseRevision, input.HeadRef, input.BaseRef, len(input.Items), input.Summary); err != nil {
+		`, id, input.ScanRunID, input.BaseRevision, input.HeadRef, input.BaseRef,
+			input.HeadRepoOwner, input.HeadRepoName, input.HeadRepoFullName,
+			len(input.Items), input.Summary); err != nil {
 			return Remediation{}, fmt.Errorf("refresh remediation offer: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM remediation_items WHERE remediation_id = $1`, id); err != nil {
@@ -206,13 +217,17 @@ func (s *Store) UpsertRemediationOffer(ctx context.Context, input RemediationOff
 			INSERT INTO remediations (
 				organization_id, repository_id, scan_run_id, pull_request_number,
 				head_revision, base_revision, head_ref, base_ref,
+				head_repo_owner, head_repo_name, head_repo_full_name,
 				trigger, status, findings_count, summary
 			)
 			VALUES ($1, $2, NULLIF($3, '')::uuid, $4, NULLIF($5, ''), NULLIF($6, ''), NULLIF($7, ''), NULLIF($8, ''),
-				'pull_request_comment', 'offered', $9, NULLIF($10, ''))
+				NULLIF($9, ''), NULLIF($10, ''), NULLIF($11, ''),
+				'pull_request_comment', 'offered', $12, NULLIF($13, ''))
 			RETURNING id::text
 		`, input.OrganizationID, input.RepositoryID, input.ScanRunID, input.PullRequestNumber,
-			input.HeadRevision, input.BaseRevision, input.HeadRef, input.BaseRef, len(input.Items), input.Summary).Scan(&id)
+			input.HeadRevision, input.BaseRevision, input.HeadRef, input.BaseRef,
+			input.HeadRepoOwner, input.HeadRepoName, input.HeadRepoFullName,
+			len(input.Items), input.Summary).Scan(&id)
 		if err != nil {
 			return Remediation{}, fmt.Errorf("create remediation offer: %w", err)
 		}
@@ -286,6 +301,9 @@ func (s *Store) GetRemediation(ctx context.Context, id string) (Remediation, err
 			COALESCE(rm.base_revision, ''),
 			COALESCE(rm.head_ref, ''),
 			COALESCE(rm.base_ref, ''),
+			COALESCE(rm.head_repo_owner, ''),
+			COALESCE(rm.head_repo_name, ''),
+			COALESCE(rm.head_repo_full_name, ''),
 			rm.trigger,
 			rm.status,
 			COALESCE(rm.requested_by, ''),
@@ -319,6 +337,9 @@ func (s *Store) GetRemediation(ctx context.Context, id string) (Remediation, err
 		&r.BaseRevision,
 		&r.HeadRef,
 		&r.BaseRef,
+		&r.HeadRepoOwner,
+		&r.HeadRepoName,
+		&r.HeadRepoFullName,
 		&r.Trigger,
 		&r.Status,
 		&r.RequestedBy,
@@ -439,6 +460,9 @@ func (s *Store) ListRemediations(ctx context.Context, limit, offset int, allowed
 			COALESCE(rm.base_revision, ''),
 			COALESCE(rm.head_ref, ''),
 			COALESCE(rm.base_ref, ''),
+			COALESCE(rm.head_repo_owner, ''),
+			COALESCE(rm.head_repo_name, ''),
+			COALESCE(rm.head_repo_full_name, ''),
 			rm.trigger,
 			rm.status,
 			COALESCE(rm.requested_by, ''),
@@ -484,6 +508,9 @@ func (s *Store) ListRemediations(ctx context.Context, limit, offset int, allowed
 			&r.BaseRevision,
 			&r.HeadRef,
 			&r.BaseRef,
+			&r.HeadRepoOwner,
+			&r.HeadRepoName,
+			&r.HeadRepoFullName,
 			&r.Trigger,
 			&r.Status,
 			&r.RequestedBy,

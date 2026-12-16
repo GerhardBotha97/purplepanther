@@ -170,6 +170,25 @@ with open(sys.argv[2], "w") as f:
 PY
 scan "/v1/scan/secrets" "$work/config-spec.json" "$work/config.json"
 
+echo "Running Betterleaks git-history scan through scanner-runner..."
+mkdir -p "$work/history-src"
+git -C "$work/history-src" init -q
+git -C "$work/history-src" config user.email "history@example.invalid"
+git -C "$work/history-src" config user.name "History Fixture"
+printf 'token = "ghp_aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dE3fG5"\n' > "$work/history-src/removed.txt"
+git -C "$work/history-src" add removed.txt
+git -C "$work/history-src" commit -qm "add historical secret"
+printf 'clean\n' > "$work/history-src/removed.txt"
+git -C "$work/history-src" add removed.txt
+git -C "$work/history-src" commit -qm "remove historical secret"
+tar -C "$work" -czf "$work/history.tar.gz" history-src
+printf '%s' '{"scanner":"betterleaks","mode":"git","history":true,"max_commits":5}' > "$work/history-spec.json"
+curl -fsS \
+  -H "Authorization: Bearer ${token}" \
+  -F "spec=<${work}/history-spec.json" \
+  -F "workspace=@${work}/history.tar.gz;filename=workspace.tar.gz" \
+  "http://127.0.0.1:${port}/v1/scan/secrets" > "$work/history.json"
+
 echo "Running OSV-Scanner offline scan through scanner-runner..."
 printf '%s' '{"scanner":"osv-scanner"}' > "$work/osv-spec.json"
 scan "/v1/scan" "$work/osv-spec.json" "$work/osv.json"
@@ -239,6 +258,18 @@ diff = load("diff.json")
 if diff.get("outcome") != "complete" or len(diff.get("findings") or []) < 1:
     raise SystemExit(f"expected diff-mode finding: {diff}")
 
+history = load("history.json")
+if history.get("outcome") != "complete":
+    raise SystemExit(f"unexpected git-history outcome: {history}")
+history_findings = history.get("findings") or []
+if not any(
+    str(f.get("path", "")).endswith("removed.txt")
+    and (f.get("evidence") or {}).get("historical") is True
+    and (f.get("evidence") or {}).get("commit_sha")
+    for f in history_findings
+):
+    raise SystemExit(f"expected historical finding with commit evidence: {history_findings}")
+
 configured = load("config.json")
 if configured.get("outcome") != "complete" or len(configured.get("findings") or []) < 1:
     raise SystemExit(f"expected configured scan finding: {configured}")
@@ -260,6 +291,7 @@ for name in ("concurrent-a.json", "concurrent-b.json"):
 print("scanner-runner integration test passed:")
 print(f"  betterleaks findings={len(secrets.get('findings') or [])} version={secrets.get('scanner_version')}")
 print(f"  betterleaks diff findings={len(diff.get('findings') or [])}")
+print(f"  betterleaks history findings={len(history.get('findings') or [])}")
 print(f"  betterleaks config-injected findings={len(configured.get('findings') or [])}")
 print(f"  syft packages={len(sbom.get('packages') or [])} version={sbom.get('scanner_version')}")
 print(f"  osv-scanner findings={len(osv_findings)} version={osv.get('scanner_version')}")

@@ -85,8 +85,14 @@ Each temporary container is launched with:
 - The runner service mounts the Docker socket directly. Run it on a dedicated
   host or use a restricted socket proxy/rootless daemon in production; never
   mount the Docker socket into the worker or execution container.
-- Verification is wired into the Fix now remediation flow. Running verification
-  as a standalone check on arbitrary engineer PRs is a follow-up.
+- Standalone verification checks run on pull request scans when a repository
+  has enabled verification projects and always publish a
+  `PurplePanther Verification` check with persisted results. Remediation still
+  requires verification to pass before opening a fix pull request.
+- Verification outcomes can be listed with
+  `GET /api/v1/repositories/{id}/verification/runs` (optional `scan_run_id`
+  filter). Projects that need dependency installation require either
+  pre-populated caches or the explicit per-project `network` opt-in.
 - Default image tags are convenient for local development; production should
   pin images by digest and provide dependency caches or controlled network
   access where tests require package installation.

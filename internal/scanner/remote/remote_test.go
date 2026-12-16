@@ -208,7 +208,7 @@ func TestSecretsAdapterGitModeAndRunnerOutage(t *testing.T) {
 			t.Errorf("decode spec: %v", err)
 			return
 		}
-		if spec.Mode != scanapi.ModeGit || spec.BaseRevision != "base" || spec.HeadRevision != "head" || !spec.History {
+		if spec.Mode != scanapi.ModeGit || spec.BaseRevision != "base" || spec.HeadRevision != "head" || !spec.History || spec.MaxCommits != 250 {
 			t.Errorf("unexpected git spec: %+v", spec)
 		}
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -222,6 +222,7 @@ func TestSecretsAdapterGitModeAndRunnerOutage(t *testing.T) {
 		BaseRevision: "base",
 		HeadRevision: "head",
 		History:      true,
+		MaxCommits:   250,
 	})
 	if err == nil || !strings.Contains(err.Error(), "503") {
 		t.Fatalf("expected runner outage error, got %v", err)

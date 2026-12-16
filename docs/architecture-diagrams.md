@@ -215,6 +215,15 @@ sequenceDiagram
     end
 ```
 
+Standalone PR verification uses the same runner contract during ordinary PR
+scans when a repository has enabled verification projects: the base revision
+is the baseline archive, the PR head is the candidate archive, and the result
+is published as the `PurplePanther Verification` check, persisted with
+`scan_run_id`, and summarized in the PR comment. For fork pull requests, the
+fix-now flow applies the verified remediation diff to the current base branch
+commit and opens the fix PR in the base repository rather than writing to the
+fork branch.
+
 ## 7. Runner HTTP request lifecycle and hardening
 
 ```mermaid
@@ -338,6 +347,12 @@ flowchart TD
     publish --> remediation["Fix now remediation<br/>(optional, verified before fix PR)"]
     remediation --> verifyflow["Verification runner baseline/candidate<br/>→ fix PR if passed"]
 ```
+
+Repository scans can optionally add a bounded shallow history clone and run
+Betterleaks git mode through the scanner runner (`secrets_history` coverage).
+Fork PR scans resolve the head revision from the fork repository or the base
+repository's pull-request ref; standalone PR verification and fork remediation
+follow the verification flow above.
 
 ## 13. Advisory sync (outbound network stays in control plane)
 

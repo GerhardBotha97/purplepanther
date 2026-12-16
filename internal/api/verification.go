@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/purplepanther/purplepanther/internal/auth"
@@ -32,6 +33,33 @@ func (s *Server) repositoryVerification(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, cfg)
+}
+
+func (s *Server) repositoryVerificationRuns(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	repoID := r.PathValue("id")
+	detail, err := s.store.GetRepository(ctx, repoID)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "repository not found"})
+		return
+	}
+	principal, _ := auth.FromContext(r.Context())
+	if !principal.CanRepo(detail.ID) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "repository not found"})
+		return
+	}
+	limit, _ := pageParams(r, 50)
+	if limit > 200 {
+		limit = 200
+	}
+	runs, err := s.store.ListVerificationRuns(ctx, repoID, strings.TrimSpace(r.URL.Query().Get("scan_run_id")), limit)
+	if err != nil {
+		s.log.Error("list verification runs failed", "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "verification runs unavailable"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"verification_runs": runs})
 }
 
 func (s *Server) updateRepositoryVerification(w http.ResponseWriter, r *http.Request) {

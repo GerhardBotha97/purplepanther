@@ -73,6 +73,9 @@ func (a *Adapter) Scan(ctx context.Context, req scanner.Request) (scanner.Result
 		}
 		args = append(args, "--revision", revision)
 	}
+	if req.Diff == "" && (req.History || req.HeadRevision != "") && req.MaxCommits > 0 {
+		args = append(args, "--max-commits", fmt.Sprintf("%d", req.MaxCommits))
+	}
 
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Env = detectionOnlyEnv()
@@ -158,6 +161,26 @@ func ParseReport(data []byte, workspaceRoot string) (ParsedReport, error) {
 			severity = "high"
 			severitySource = "secret_engine_default"
 		}
+		evidence := map[string]any{
+			"rule_id":         item.RuleID,
+			"description":     item.Description,
+			"tags":            item.Tags,
+			"severity_source": severitySource,
+		}
+		commitSHA := ""
+		for _, key := range []string{"git.sha", "git.blob_sha", "git.author_name", "git.author_email", "git.committer_date", "git.date", "git.message", "resource"} {
+			if value, ok := item.Attributes[key]; ok && value != nil {
+				if text, ok := value.(string); ok && len(text) > 500 {
+					value = text[:500] + "..."
+				}
+				evidence["git_"+strings.ReplaceAll(strings.TrimPrefix(key, "git."), ".", "_")] = value
+			}
+		}
+		if sha, ok := item.Attributes["git.sha"].(string); ok && strings.TrimSpace(sha) != "" {
+			commitSHA = strings.TrimSpace(sha)
+			evidence["historical"] = true
+			evidence["commit_sha"] = commitSHA
+		}
 		result.Findings = append(result.Findings, scanner.Finding{
 			Engine:      "betterleaks",
 			RuleID:      item.RuleID,
@@ -168,13 +191,9 @@ func ParseReport(data []byte, workspaceRoot string) (ParsedReport, error) {
 			Path:        findingPath,
 			StartLine:   item.Location.StartLine,
 			EndLine:     item.Location.EndLine,
+			Commit:      commitSHA,
 			Fingerprint: item.Match.Fingerprint,
-			Evidence: map[string]any{
-				"rule_id":         item.RuleID,
-				"description":     item.Description,
-				"tags":            item.Tags,
-				"severity_source": severitySource,
-			},
+			Evidence:    evidence,
 		})
 	}
 	result.ScannerVersion = report.Scan.BetterleaksVersion
@@ -187,6 +206,7 @@ type report struct {
 		RuleID      string          `json:"rule_id"`
 		Description string          `json:"description"`
 		Match       match           `json:"match"`
+		Attributes  map[string]any  `json:"attributes"`
 		Location    location        `json:"location"`
 		Severity    json.RawMessage `json:"severity"`
 		Confidence  json.RawMessage `json:"confidence"`

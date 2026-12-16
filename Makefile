@@ -1,4 +1,4 @@
-.PHONY: test build web up down migrate eval-mock scanner-images scanner-integration stack-integration notices load-test
+.PHONY: test build web up down migrate eval-mock eval-live scanner-images scanner-integration stack-integration notices load-test
 
 test:
 	go test ./...
@@ -24,7 +24,10 @@ migrate:
 	go run ./cmd/purplepanther migrate
 
 eval-mock:
-	go run ./cmd/purplepanther eval-ai-sast --provider mock --mock-response-file eval/ai-sast/mock-response.json --corpus eval/ai-sast/corpus.json
+	go run ./cmd/purplepanther eval-ai-sast --provider mock --corpus eval/ai-sast/corpus.json --require-prompt-injection --max-invalid-anchors 0 --max-duplicates 0
+
+eval-live:
+	./scripts/eval-ai-sast-live.sh
 
 scanner-integration:
 	./scripts/scanner-runner-integration.sh

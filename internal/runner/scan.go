@@ -219,10 +219,10 @@ func (r *Runner) Scan(ctx context.Context, spec scanapi.Spec, workspaceDir, conf
 }
 
 func (r *Runner) runScanner(ctx context.Context, spec scanapi.Spec, workspaceDir, configDir string, timeout time.Duration) scanapi.Result {
-	executor, ok := scannerExecutors[spec.Scanner]
-	if !ok {
+	if _, ok := scannerExecutors[spec.Scanner]; !ok {
 		return scanErrorResult(spec.Scanner, fmt.Sprintf("scanner %q is not enabled on this runner", spec.Scanner))
 	}
+	executor := scannerExecutors[spec.Scanner]
 	image := strings.TrimSpace(r.opts.ScannerImages[spec.Scanner])
 	if image == "" {
 		return scanErrorResult(spec.Scanner, fmt.Sprintf("no scanner image configured for %q", spec.Scanner))
@@ -485,6 +485,9 @@ func betterleaksExecutor() scannerExecutor {
 					revision = spec.BaseRevision + ".." + spec.HeadRevision
 				}
 				args = append(args, "--revision", revision)
+			}
+			if spec.Mode == scanapi.ModeGit && spec.MaxCommits > 0 {
+				args = append(args, "--max-commits", strconv.Itoa(spec.MaxCommits))
 			}
 			return args
 		},

@@ -242,6 +242,9 @@ func (s *Server) requestRemediationInternal(ctx context.Context, id, actor strin
 		BaseSHA:        remediation.BaseRevision,
 		HeadRef:        remediation.HeadRef,
 		BaseRef:        remediation.BaseRef,
+		HeadRepoOwner:  remediation.HeadRepoOwner,
+		HeadRepoName:   remediation.HeadRepoName,
+		HeadRepoFull:   remediation.HeadRepoFullName,
 		RemediationID:  remediation.ID,
 	})
 	if err != nil {

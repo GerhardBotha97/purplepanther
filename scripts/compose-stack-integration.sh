@@ -197,6 +197,17 @@ print("demo scan passed:",
       f"findings={findings} sboms={sboms} packages={packages}")
 PY
 
+echo "Checking repository verification runs API..."
+demo_repo_id="$(psql_query "SELECT id FROM repositories WHERE full_name='demo/purplepanther' LIMIT 1;")"
+curl -fsS "http://127.0.0.1:${port}/api/v1/repositories/${demo_repo_id}/verification/runs" | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+runs = data.get("verification_runs")
+if not isinstance(runs, list):
+    raise SystemExit(f"expected verification_runs list: {data}")
+print(f"verification runs API passed: count={len(runs)}")
+'
+
 echo "Testing worker retry after scanner-runner outage..."
 compose stop scanner-runner >/dev/null
 job2="$(enqueue_demo)"

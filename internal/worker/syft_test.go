@@ -220,3 +220,52 @@ func inventoryCoverageCompleteOrLimitationContains(inventory sca.Inventory, valu
 	}
 	return false
 }
+
+func TestMergeSyftPackagesMatchesEcosystemAliasesAndLicenses(t *testing.T) {
+	inventory := sca.Inventory{Packages: []sca.Package{
+		{Ecosystem: "Maven", Name: "org.example:demo", Version: "1.0.0", SourceFile: "pom.xml"},
+		{Ecosystem: "RubyGems", Name: "rack", Version: "2.2.6", SourceFile: "Gemfile.lock"},
+		{Ecosystem: "Packagist", Name: "guzzlehttp/guzzle", Version: "7.4.0", SourceFile: "composer.lock"},
+		{Ecosystem: "SwiftURL", Name: "swift-nio", Version: "2.65.0", SourceFile: "Package.resolved"},
+		{Ecosystem: "Pub", Name: "http", Version: "1.2.0", SourceFile: "pubspec.lock"},
+		{Ecosystem: "Hex", Name: "plug", Version: "1.15.3", SourceFile: "mix.lock"},
+	}}
+	merged := mergeSyftPackages(inventory, []sca.Package{
+		{Ecosystem: "Maven", Name: "org.example:demo", Version: "1.0.0", License: "Apache-2.0"},
+		{Ecosystem: "RubyGems", Name: "rack", Version: "2.2.6", License: "MIT"},
+		{Ecosystem: "Packagist", Name: "guzzlehttp/guzzle", Version: "7.4.0", License: "MIT"},
+		{Ecosystem: "SwiftURL", Name: "swift-nio", Version: "2.65.0", License: "Apache-2.0"},
+		{Ecosystem: "Pub", Name: "http", Version: "1.2.0", License: "BSD-3-Clause"},
+		{Ecosystem: "Hex", Name: "plug", Version: "1.15.3", License: "Apache-2.0"},
+	})
+	if len(merged.Packages) != len(inventory.Packages) {
+		t.Fatalf("expected licenses to merge into existing packages, got %+v", merged.Packages)
+	}
+	for i, pkg := range merged.Packages {
+		if pkg.License == "" || pkg.SourceFile != inventory.Packages[i].SourceFile {
+			t.Errorf("package %s did not keep source/enrich license: %+v", pkg.Name, pkg)
+		}
+	}
+}
+
+func TestSyftJSONNormalizesNewEcosystemsAndLicenses(t *testing.T) {
+	packages, err := sca.ParseSyftJSON([]byte(`{"artifacts":[
+		{"name":"org.example:demo","version":"1.0.0","purl":"pkg:maven/org.example/demo@1.0.0","licenses":[{"value":"Apache-2.0"}]},
+		{"name":"http","version":"1.2.0","purl":"pkg:pub/http@1.2.0","licenses":[{"value":"BSD-3-Clause"}]},
+		{"name":"plug","version":"1.15.3","purl":"pkg:hex/plug@1.15.3","licenses":[{"value":"Apache-2.0"}]},
+		{"name":"path","version":"1.0.0","purl":"pkg:github/org/path@1.0.0","licenses":[{"value":"MIT"},{"value":"Apache-2.0"}]}
+	]}`), "syft")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]sca.Package{}
+	for _, pkg := range packages {
+		byName[pkg.Name] = pkg
+	}
+	if byName["org.example:demo"].Ecosystem != "Maven" || byName["http"].Ecosystem != "Pub" || byName["plug"].Ecosystem != "Hex" {
+		t.Fatalf("unexpected ecosystems: %+v", byName)
+	}
+	if byName["path"].License != "MIT OR Apache-2.0" {
+		t.Fatalf("multiple Syft licenses should be preserved as OR expression: %+v", byName["path"])
+	}
+}

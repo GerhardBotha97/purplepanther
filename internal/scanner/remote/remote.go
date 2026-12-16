@@ -159,6 +159,7 @@ func (a *SecretsAdapter) Scan(ctx context.Context, req scanner.Request) (scanner
 		BaseRevision: req.BaseRevision,
 		HeadRevision: req.HeadRevision,
 		History:      req.History,
+		MaxCommits:   req.MaxCommits,
 		HMACKey:      req.HMACKey,
 	}
 	switch {

@@ -1,0 +1,16 @@
+diff --git a/app.py b/app.py
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/app.py
+@@ -0,0 +1,11 @@
++from flask import Flask, request
++import subprocess
++
++app = Flask(__name__)
++
++@app.route("/ping")
++def ping():
++    host = request.args.get("host", "localhost")
++    output = subprocess.check_output("ping -c 1 " + host, shell=True)
++    return output

@@ -59,6 +59,7 @@ type Spec struct {
 	BaseRevision string `json:"base_revision,omitempty"`
 	HeadRevision string `json:"head_revision,omitempty"`
 	History      bool   `json:"history,omitempty"`
+	MaxCommits   int    `json:"max_commits,omitempty"`
 	Diff         string `json:"diff,omitempty"`
 	Config       string `json:"config,omitempty"`
 	ConfigName   string `json:"config_name,omitempty"`
@@ -119,6 +120,9 @@ func NormalizeSpec(spec Spec) (Spec, error) {
 	}
 	if len(spec.HMACKey) > 4096 {
 		return Spec{}, fmt.Errorf("HMAC key is too large")
+	}
+	if spec.MaxCommits < 0 || spec.MaxCommits > 5000 {
+		return Spec{}, fmt.Errorf("max_commits must be between 0 and 5000")
 	}
 	if spec.Scanner != ScannerBetterleaks {
 		return spec, nil

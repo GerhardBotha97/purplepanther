@@ -10,11 +10,12 @@ import (
 	"github.com/purplepanther/purplepanther/internal/jobs"
 	"github.com/purplepanther/purplepanther/internal/remediate"
 	"github.com/purplepanther/purplepanther/internal/store"
+	"github.com/purplepanther/purplepanther/internal/verify"
 )
 
 // publishPRComment posts or refreshes the managed pull request security
 // comment and records a Fix now offer in the console.
-func (w *worker) publishPRComment(ctx context.Context, log *slog.Logger, payload jobs.ScanPullRequest, scanRunID, token string) {
+func (w *worker) publishPRComment(ctx context.Context, log *slog.Logger, payload jobs.ScanPullRequest, scanRunID, token string, verification *verify.Run) {
 	findings, err := w.st.ListScanRunFindings(ctx, scanRunID)
 	if err != nil {
 		log.Error("load scan findings for PR comment failed", "error", err)
@@ -49,6 +50,9 @@ func (w *worker) publishPRComment(ctx context.Context, log *slog.Logger, payload
 			BaseRevision:      payload.BaseSHA,
 			HeadRef:           payload.HeadRef,
 			BaseRef:           payload.BaseRef,
+			HeadRepoOwner:     payload.HeadRepoOwner,
+			HeadRepoName:      payload.HeadRepoName,
+			HeadRepoFullName:  payload.HeadRepoFull,
 			Summary:           summary,
 			Items:             items,
 		})
@@ -68,6 +72,10 @@ func (w *worker) publishPRComment(ctx context.Context, log *slog.Logger, payload
 		consoleURL = strings.TrimRight(w.opts.PublicURL, "/") + "/#remediations"
 	}
 	data := commentDataFromScan(payload, findings, remediation, actionURL, copyFixURL, consoleURL)
+	if verification != nil {
+		data.VerificationStatus = verification.Status
+		data.VerificationSummary = verification.Summary
+	}
 	body := remediate.RenderComment(data)
 
 	title := payload.Title
@@ -112,7 +120,7 @@ func (w *worker) publishPRComment(ctx context.Context, log *slog.Logger, payload
 		Owner: payload.Owner, Repo: payload.Repo, InstallationID: payload.InstallationID,
 		Number: payload.Number, HeadSHA: payload.HeadSHA, Marker: remediate.PRCommentMarker, Body: body,
 		RemediationID: remediation.ID, ScanRunID: scanRunID, Title: title, HTMLURL: htmlURL, Author: author,
-		HeadRef: payload.HeadRef, BaseRef: payload.BaseRef, State: state, Draft: draft, Actionable: actionable,
+		HeadRef: payload.HeadRef, BaseRef: payload.BaseRef, HeadRepoFull: payload.HeadRepoFull, State: state, Draft: draft, Actionable: actionable,
 		FindingsCount: len(findings), CriticalCount: critical, HighCount: high, MediumCount: medium,
 		LowCount: low, InformationalCount: informational, HighestSeverity: highest,
 	})
@@ -228,6 +236,10 @@ func commentDataFromRemediation(remediation store.Remediation, actionURL, copyFi
 		ManualCount:          remediation.ManualCount,
 		Error:                remediation.Error,
 		UpdatedAt:            time.Now().UTC(),
+	}
+	if remediation.Verification != nil {
+		data.VerificationStatus = remediation.Verification.Status
+		data.VerificationSummary = remediation.Verification.Summary
 	}
 	for _, item := range remediation.Items {
 		data.Findings = append(data.Findings, remediate.CommentFinding{

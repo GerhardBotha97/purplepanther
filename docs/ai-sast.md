@@ -87,16 +87,29 @@ openssl rand -base64 32
 ## Evaluation
 
 The evaluation corpus is versioned under `eval/ai-sast/`. Each case has a
-repository fixture, a unified diff, and labeled expected findings.
+repository fixture, a unified diff, and labeled expected findings. The corpus
+includes multi-file cross-file taint flow, Python, TypeScript and Go cases, plus
+a prompt-injection regression case with forbidden decoy findings. Prompt
+construction wraps repository content in
+`<<<UNTRUSTED_REPOSITORY_DATA>>>` markers and instructs the model to treat
+everything inside them as untrusted data.
 
 ```sh
 go run ./cmd/purplepanther eval-ai-sast \
   --provider mock \
-  --mock-response-file eval/ai-sast/mock-response.json \
-  --corpus eval/ai-sast/corpus.json
+  --corpus eval/ai-sast/corpus.json \
+  --require-prompt-injection --max-invalid-anchors 0 --max-duplicates 0
 ```
 
-A mock run verifies the harness only. A live evaluation uses a pinned model:
+A live evaluation uses a pinned model and can enforce release gates directly:
+
+```sh
+PURPLEPANTHER_AI_BASE_URL=http://model-host:8000/v1 \
+PURPLEPANTHER_AI_MODEL=... \
+./scripts/eval-ai-sast-live.sh
+```
+
+Or equivalently:
 
 ```sh
 PURPLEPANTHER_AI_BASE_URL=http://model-host:8000/v1 \
@@ -105,14 +118,24 @@ go run ./cmd/purplepanther eval-ai-sast \
   --provider openai \
   --corpus eval/ai-sast/corpus.json \
   --tools \
-  --verify
+  --verify \
+  --require-live \
+  --require-prompt-injection \
+  --min-recall 0.8 \
+  --min-precision 0.8 \
+  --max-invalid-anchors 0 \
+  --max-duplicates 0 \
+  --output eval/ai-sast/results/live.json
 ```
 
-Live evaluation records recall, precision, anchor validity, duplicate rate,
-input/output tokens, latency, cost, and known misses. CI uses the mock provider;
-live-model results are release evidence. The analyzer also supports a read-only
-tool loop (`list_files`, `read_file`, `search`) and a separate verification pass
-that can keep, downgrade, or drop candidate findings.
+Live evaluation records provider/model/mode, timestamps and duration, recall,
+precision, anchor validity, duplicate rate, prompt-injection pass counts,
+input/output tokens, cost, and known misses. CI uses the mock provider and
+embedded per-case mock responses; live-model results are release evidence and
+are not committed. `--require-live` fails when the mock provider was used.
+The analyzer also supports a read-only tool loop (`list_files`, `read_file`,
+`search`) and a separate verification pass that can keep, downgrade, or drop
+candidate findings.
 
 ## Remediation
 
@@ -142,7 +165,8 @@ access, and license findings remain manual.
 
 - The read-only tool loop and independent verification pass are implemented;
   the code graph and cross-file symbol index are future work.
-- No live-model results are committed yet; the corpus and harness are ready for
-  a pinned-model evaluation.
+- The harness and corpus include multi-file and prompt-injection regression
+  cases and a release-gated live script, but no live-model result is recorded
+  yet because it requires operator-provided model credentials and an endpoint.
 - Model-provider data-handling validation and per-repository source-sharing UI
   are still required before enabling AI SAST on private repositories.

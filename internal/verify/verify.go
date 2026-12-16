@@ -37,7 +37,10 @@ type Config struct {
 // Spec is the runner request payload.
 type Spec struct {
 	RemediationID string    `json:"remediation_id,omitempty"`
+	ScanRunID     string    `json:"scan_run_id,omitempty"`
 	Repository    string    `json:"repository,omitempty"`
+	BaseRevision  string    `json:"base_revision,omitempty"`
+	HeadRevision  string    `json:"head_revision,omitempty"`
 	Projects      []Project `json:"projects"`
 }
 
@@ -69,11 +72,16 @@ type Result struct {
 	Error     string      `json:"error,omitempty"`
 }
 
-// Run is a persisted verification outcome attached to a remediation.
+// Run is a persisted verification outcome attached to a remediation or a
+// standalone pull request scan.
 type Run struct {
 	ID            string    `json:"id"`
 	RepositoryID  string    `json:"repository_id"`
-	RemediationID string    `json:"remediation_id"`
+	RemediationID string    `json:"remediation_id,omitempty"`
+	ScanRunID     string    `json:"scan_run_id,omitempty"`
+	Trigger       string    `json:"trigger,omitempty"`
+	BaseRevision  string    `json:"base_revision,omitempty"`
+	HeadRevision  string    `json:"head_revision,omitempty"`
 	Status        string    `json:"status"`
 	Summary       string    `json:"summary"`
 	Result        Result    `json:"result,omitempty"`

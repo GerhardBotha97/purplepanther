@@ -1,0 +1,36 @@
+diff --git a/handler.go b/handler.go
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/handler.go
+@@ -0,0 +1,16 @@
++package main
++
++import (
++	"database/sql"
++	"net/http"
++)
++
++func handler(db *sql.DB, w http.ResponseWriter, r *http.Request) {
++	user := r.URL.Query().Get("user")
++	rows, err := queryUser(db, user)
++	if err != nil {
++		http.Error(w, err.Error(), http.StatusInternalServerError)
++		return
++	}
++	defer rows.Close()
++}
+diff --git a/store.go b/store.go
+new file mode 100644
+index 0000000..2222222
+--- /dev/null
++++ b/store.go
+@@ -0,0 +1,8 @@
++package main
++
++import "database/sql"
++
++func queryUser(db *sql.DB, user string) (*sql.Rows, error) {
++	query := "SELECT * FROM users WHERE name = '" + user + "'"
++	return db.Query(query)
++}

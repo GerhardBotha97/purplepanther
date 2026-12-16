@@ -90,6 +90,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/v1/repositories/{id}/settings", s.requireRole(auth.RoleAdmin, s.updateRepositorySettings))
 	mux.HandleFunc("GET /api/v1/repositories/{id}/verification", s.requireRole(auth.RoleViewer, s.repositoryVerification))
 	mux.HandleFunc("PUT /api/v1/repositories/{id}/verification", s.requireRole(auth.RoleAdmin, s.updateRepositoryVerification))
+	mux.HandleFunc("GET /api/v1/repositories/{id}/verification/runs", s.requireRole(auth.RoleViewer, s.repositoryVerificationRuns))
 	mux.HandleFunc("GET /api/v1/findings", s.requireRole(auth.RoleViewer, s.findings))
 	mux.HandleFunc("GET /api/v1/findings/{id}", s.requireRole(auth.RoleViewer, s.findingDetail))
 	mux.HandleFunc("PATCH /api/v1/findings/{id}", s.requireRole(auth.RoleMaintainer, s.updateFinding))
@@ -717,13 +718,21 @@ func (s *Server) enqueueRepositoryScan(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "repository is archived"})
 		return
 	}
+	const maxHistoryDepth = 5000
 	mode := ""
+	historyDepth := 0
 	if r.Body != nil {
 		var body struct {
-			Mode string `json:"mode"`
+			Mode         string `json:"mode"`
+			HistoryDepth int    `json:"history_depth"`
 		}
 		if decodeErr := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&body); decodeErr != nil && !errors.Is(decodeErr, io.EOF) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid scan request"})
+			return
+		}
+		historyDepth = body.HistoryDepth
+		if historyDepth < 0 || historyDepth > maxHistoryDepth {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "history_depth must be between 0 and 5000"})
 			return
 		}
 		if strings.TrimSpace(body.Mode) != "" {
@@ -742,6 +751,7 @@ func (s *Server) enqueueRepositoryScan(w http.ResponseWriter, r *http.Request) {
 		Repo:           target.Name,
 		Ref:            target.DefaultBranch,
 		Mode:           mode,
+		HistoryDepth:   historyDepth,
 	})
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "job payload failed"})
@@ -752,6 +762,9 @@ func (s *Server) enqueueRepositoryScan(w http.ResponseWriter, r *http.Request) {
 		modeLabel = "in_depth"
 	}
 	dedupe := fmt.Sprintf("repo-scan:%s:%s:%s", target.ID, target.DefaultBranch, modeLabel)
+	if historyDepth > 0 {
+		dedupe = fmt.Sprintf("repo-scan:%s:%s:%s:history:%d", target.ID, target.DefaultBranch, modeLabel, historyDepth)
+	}
 	jobID, err := s.store.EnqueueJob(ctx, "scan.repository", payload, dedupe)
 	if err != nil {
 		s.log.Error("enqueue repository scan failed", "error", err)
@@ -1964,6 +1977,25 @@ func (s *Server) githubWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	headRepoOwner, headRepoName, headRepoFull := owner, name, event.Repository.FullName
+	if event.PullRequest.Head.Repo != nil {
+		if headRepoFullName := strings.TrimSpace(event.PullRequest.Head.Repo.FullName); headRepoFullName != "" {
+			headRepoFull = headRepoFullName
+			if parts := strings.SplitN(headRepoFullName, "/", 2); len(parts) == 2 {
+				headRepoOwner, headRepoName = parts[0], parts[1]
+			}
+		} else {
+			if login := strings.TrimSpace(event.PullRequest.Head.Repo.Owner.Login); login != "" {
+				headRepoOwner = login
+			}
+			if repoName := strings.TrimSpace(event.PullRequest.Head.Repo.Name); repoName != "" {
+				headRepoName = repoName
+			}
+			if headRepoOwner != "" && headRepoName != "" {
+				headRepoFull = headRepoOwner + "/" + headRepoName
+			}
+		}
+	}
 	payload, err := json.Marshal(jobs.ScanPullRequest{
 		OrganizationID: orgID,
 		RepositoryID:   repositoryID,
@@ -1975,6 +2007,9 @@ func (s *Server) githubWebhook(w http.ResponseWriter, r *http.Request) {
 		BaseSHA:        event.PullRequest.Base.SHA,
 		HeadRef:        event.PullRequest.Head.Ref,
 		BaseRef:        event.PullRequest.Base.Ref,
+		HeadRepoOwner:  headRepoOwner,
+		HeadRepoName:   headRepoName,
+		HeadRepoFull:   headRepoFull,
 		Title:          event.PullRequest.Title,
 		HTMLURL:        event.PullRequest.HTMLURL,
 		Author:         event.PullRequest.User.Login,

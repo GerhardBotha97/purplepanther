@@ -561,8 +561,7 @@ paths:
   /api/v1/repositories/{id}/scan:
     post:
       tags: [scans]
-      description: Queues a repository scan. Optional JSON body {"mode":"in_depth"} runs the repository-only In-depth SAST scan with expanded AI context and more verification steps.
-      description: Maintainer-only. Queues a full repository scan of the default branch using the GitHub App installation.
+      description: Maintainer-only. Queues a full repository scan of the default branch using the GitHub App installation. Optional JSON body {"mode":"in_depth","history_depth":N} runs the repository-only In-depth SAST scan and/or overrides the bounded Git history secret scan depth (0-5000; defaults to PURPLEPANTHER_HISTORY_SCAN_DEPTH).
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -774,7 +773,7 @@ paths:
                         error: { type: string }
                         coverage:
                           type: object
-                          description: Scanner metadata persisted by the worker, including scanners.{secrets,syft,osv}.{mode,outcome,scanner_version,coverage_status,duration_ms,limitations} and attribution.{new,existing,resolved,scope}
+                          description: Scanner metadata persisted by the worker, including scanners.{secrets,secrets_history,syft,osv}.{mode,outcome,scanner_version,coverage_status,duration_ms,history_depth,limitations}, attribution.{new,existing,resolved,scope}, verification.{status,summary,verification_id}, revision_source, and fork metadata
                         started_at: { type: string, format: date-time }
                         finished_at: { type: string, format: date-time }
                         created_at: { type: string, format: date-time }
@@ -895,6 +894,19 @@ paths:
         '200': { description: Verification runner configuration saved }
         '400': { description: Invalid project path, runner, or commands }
         '403': { description: Admin role required }
+  /api/v1/repositories/{id}/verification/runs:
+    get:
+      tags: [remediations]
+      description: Recent verification runner outcomes for this repository, including standalone pull request verification runs and remediation verification runs.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - name: scan_run_id
+          in: query
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200': { description: Verification runs }
+        '404': { description: Not found or out of scope }
   /api/v1/remediations:
     get:
       tags: [remediations]

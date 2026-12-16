@@ -291,6 +291,22 @@ func fixDependency(ws *workspace, finding Finding) (bool, string, error) {
 		return fixGoMod(ws, finding.Path, name, version, fixedVersion)
 	case ecosystem == "crates.io" && strings.HasSuffix(finding.Path, "Cargo.lock"):
 		return fixCargoLock(ws, finding.Path, name, version, fixedVersion)
+	case ecosystem == "Maven" && strings.HasSuffix(finding.Path, "pom.xml"):
+		return fixPomXML(ws, finding.Path, name, version, fixedVersion)
+	case ecosystem == "Maven" && strings.HasSuffix(finding.Path, "gradle.lockfile"):
+		return fixGradleLockfile(ws, finding.Path, name, version, fixedVersion)
+	case ecosystem == "NuGet" && strings.HasSuffix(finding.Path, "packages.lock.json"):
+		return fixNuGetLock(ws, finding.Path, name, version, fixedVersion)
+	case ecosystem == "RubyGems" && strings.HasSuffix(finding.Path, "Gemfile.lock"):
+		return fixGemfileLock(ws, finding.Path, name, version, fixedVersion)
+	case ecosystem == "Packagist" && strings.HasSuffix(finding.Path, "composer.lock"):
+		return fixComposerLock(ws, finding.Path, name, version, fixedVersion)
+	case ecosystem == "SwiftURL" && strings.HasSuffix(finding.Path, "Package.resolved"):
+		return fixPackageResolved(ws, finding.Path, name, version, fixedVersion)
+	case ecosystem == "Pub" && strings.HasSuffix(finding.Path, "pubspec.lock"):
+		return fixPubspecLock(ws, finding.Path, name, version, fixedVersion)
+	case ecosystem == "Hex" && strings.HasSuffix(finding.Path, "mix.lock"):
+		return fixMixLock(ws, finding.Path, name, version, fixedVersion)
 	default:
 		return false, fmt.Sprintf("No automated remediation adapter for %s in %s.", ecosystem, finding.Path), nil
 	}
@@ -673,6 +689,20 @@ func parsePURL(value string) (ecosystem, name, version string) {
 		ecosystem = "Go"
 	case "cargo":
 		ecosystem = "crates.io"
+	case "maven":
+		ecosystem = "Maven"
+	case "nuget":
+		ecosystem = "NuGet"
+	case "gem":
+		ecosystem = "RubyGems"
+	case "composer":
+		ecosystem = "Packagist"
+	case "swift":
+		ecosystem = "SwiftURL"
+	case "pub":
+		ecosystem = "Pub"
+	case "hex":
+		ecosystem = "Hex"
 	}
 	return ecosystem, rawName, version
 }

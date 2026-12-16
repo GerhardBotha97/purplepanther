@@ -58,6 +58,12 @@ sdks:
   "plug": {:hex, :plug, "1.15.3", "checksum", [:mix], [], "hexpm", "hash"},
   "local": {:git, "https://example.com/local.git", "abcdef", [branch: "main"]}
 }`)
+	write("composer.lock", `{"packages":[{"name":"guzzlehttp/guzzle","version":"v7.4.0","license":["MIT","Apache-2.0"]}]}`)
+	write("licenses.json", `{"packages":{
+		"pkg:maven/org.apache.logging.log4j/log4j-core@2.17.1":"Apache-2.0",
+		"NuGet|Newtonsoft.Json@12.0.1":{"license":"MIT"},
+		"Pub|http@1.2.0":"BSD-3-Clause"
+	}}`)
 
 	inventory, err := Analyze(root)
 	if err != nil {
@@ -79,6 +85,7 @@ sdks:
 		{"Pub", "http", "1.2.0", "production", true},
 		{"Pub", "test", "1.25.0", "development", true},
 		{"Hex", "plug", "1.15.3", "production", false},
+		{"Packagist", "guzzlehttp/guzzle", "7.4.0", "production", false},
 	}
 	for _, want := range expected {
 		pkg, ok := found[want.ecosystem+"|"+want.name]
@@ -101,6 +108,12 @@ sdks:
 	}
 	if _, ok := found["Maven|com.example:managed"]; ok {
 		t.Fatal("unresolved Maven property should not be emitted as pinned package")
+	}
+	if pkg := found["Packagist|guzzlehttp/guzzle"]; pkg.License != "MIT OR Apache-2.0" {
+		t.Fatalf("composer license metadata missing: %+v", pkg)
+	}
+	if pkg := found["Maven|org.apache.logging.log4j:log4j-core"]; pkg.License != "Apache-2.0" {
+		t.Fatalf("PURL licenses.json metadata missing: %+v", pkg)
 	}
 }
 

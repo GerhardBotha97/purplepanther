@@ -225,6 +225,7 @@ func runWorker(cfg config.Config, log *slog.Logger) error {
 		WorkspaceDir:          cfg.WorkspaceDir,
 		CheckName:             cfg.GitHubCheckName,
 		AICheckName:           cfg.GitHubAICheckName,
+		VerificationCheckName: cfg.GitHubVerificationCheckName,
 		PublicURL:             cfg.PublicURL,
 		Notifier: notify.New(notify.Config{
 			WebhookURL: cfg.NotifyWebhookURL,

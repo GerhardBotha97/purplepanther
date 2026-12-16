@@ -41,12 +41,26 @@ func mergeSyftPackages(inventory sca.Inventory, syftPackages []sca.Package) sca.
 	type key struct{ ecosystem, name, version string }
 	normalize := func(value string) string {
 		switch strings.ToLower(strings.TrimSpace(value)) {
-		case "pypi", "pip":
+		case "pypi", "pip", "python":
 			return "pypi"
-		case "go", "golang":
+		case "go", "golang", "gomod":
 			return "go"
 		case "crates.io", "cargo":
-			return "cargo"
+			return "crates.io"
+		case "rubygems", "gem", "bundler":
+			return "rubygems"
+		case "packagist", "composer":
+			return "packagist"
+		case "swifturl", "swift", "swiftpm":
+			return "swifturl"
+		case "maven", "gradle":
+			return "maven"
+		case "nuget", "dotnet":
+			return "nuget"
+		case "pub", "dart":
+			return "pub"
+		case "hex", "elixir":
+			return "hex"
 		default:
 			return strings.ToLower(strings.TrimSpace(value))
 		}

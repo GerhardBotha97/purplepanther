@@ -39,6 +39,7 @@ type Options struct {
 	WorkspaceDir          string
 	CheckName             string
 	AICheckName           string
+	VerificationCheckName string
 	PublicURL             string
 	BetterleaksConfig     string
 	DemoRoot              string
@@ -85,6 +86,12 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Logg
 	}
 	if opts.AICheckName == "" {
 		opts.AICheckName = cfg.GitHubAICheckName
+	}
+	if opts.VerificationCheckName == "" {
+		opts.VerificationCheckName = cfg.GitHubVerificationCheckName
+	}
+	if opts.VerificationCheckName == "" {
+		opts.VerificationCheckName = "PurplePanther Verification"
 	}
 	if opts.PublicURL == "" {
 		opts.PublicURL = cfg.PublicURL
@@ -339,30 +346,18 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 
 	workspace := filepath.Join(w.opts.WorkspaceDir, job.ID)
 	defer os.RemoveAll(workspace)
-	if err := os.MkdirAll(workspace, 0o750); err != nil {
-		return fmt.Errorf("create workspace: %w", err)
-	}
-	tarball, err := os.CreateTemp("", "purplepanther-*.tar.gz")
+	revisionSource, err := w.fetchPullRequestRevisionWorkspace(ctx, log, payload.Owner, payload.Repo, payload.Number, payload.HeadSHA, payload.HeadRepoOwner, payload.HeadRepoName, payload.HeadRepoFull, token, workspace)
 	if err != nil {
-		return fmt.Errorf("create tarball temp file: %w", err)
+		scanStatus, scanOutcome, scanErr = "failed", "error", err.Error()
+		_ = w.finishCheck(ctx, log, payload, token, checkID, "neutral", "Scan could not start", err.Error(), nil)
+		return fmt.Errorf("fetch pull request head revision: %w", err)
 	}
-	tarballPath := tarball.Name()
-	defer os.Remove(tarballPath)
-	if err := w.opts.GitHub.DownloadTarball(ctx, payload.Owner, payload.Repo, payload.HeadSHA, token, tarball); err != nil {
-		tarball.Close()
-		return fmt.Errorf("download head tarball: %w", err)
-	}
-	if err := tarball.Close(); err != nil {
-		return fmt.Errorf("close tarball: %w", err)
-	}
-	archive, err := os.Open(tarballPath)
-	if err != nil {
-		return fmt.Errorf("open tarball: %w", err)
-	}
-	extractErr := fetch.ExtractTarGz(archive, workspace, fetch.DefaultLimits)
-	archive.Close()
-	if extractErr != nil {
-		return fmt.Errorf("extract head tarball: %w", extractErr)
+	scanCoverage["revision_source"] = revisionSource
+	baseFullName := payload.Owner + "/" + payload.Repo
+	if payload.HeadRepoFull != "" && !strings.EqualFold(payload.HeadRepoFull, baseFullName) {
+		scanCoverage["fork"] = map[string]any{"head_repo": payload.HeadRepoFull}
+	} else if strings.HasPrefix(revisionSource, "fork") {
+		scanCoverage["fork"] = map[string]any{"head_repo": payload.HeadRepoFull, "source": revisionSource}
 	}
 
 	secretResult, secretErr := w.opts.Secrets.Scan(ctx, scanner.Request{
@@ -456,7 +451,6 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 	} else {
 		secretSummary += " Advisory mode; this check does not block merges."
 	}
-	w.recordScanAttribution(ctx, log, scanCoverage, scanRunID, 0, existingBaselineCount, "pull_request")
 	if stale, staleErr := w.st.HasNewerPullRequestRevision(ctx, payload.RepositoryID, payload.Number, payload.HeadSHA, job.CreatedAt); staleErr == nil && stale {
 		scanStatus, scanOutcome, scanErr = "cancelled", "superseded", "superseded by a newer pull request revision"
 		log.Info("skipping superseded pull request scan before publication", "number", payload.Number, "head_sha", payload.HeadSHA)
@@ -582,12 +576,15 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 		}
 	}
 
+	verification := w.runPullRequestVerification(ctx, log, payload, token, scanRunID, scanCoverage, workspace)
+	w.recordScanAttribution(ctx, log, scanCoverage, scanRunID, 0, existingBaselineCount, "pull_request")
+
 	if stale, staleErr := w.st.HasNewerPullRequestRevision(ctx, payload.RepositoryID, payload.Number, payload.HeadSHA, job.CreatedAt); staleErr == nil && stale {
 		scanStatus, scanOutcome, scanErr = "cancelled", "superseded", "superseded by a newer pull request revision"
 		log.Info("skipping superseded pull request comment", "number", payload.Number, "head_sha", payload.HeadSHA)
 		return nil
 	}
-	w.publishPRComment(ctx, log, payload, scanRunID, token)
+	w.publishPRComment(ctx, log, payload, scanRunID, token, verification)
 
 	w.sendNotification(ctx, log, notify.Event{
 		Type:       "pull_request_scan",
@@ -1324,7 +1321,11 @@ func (w *worker) runRepositoryScan(ctx context.Context, log *slog.Logger, job *s
 	}
 	w.recordSecretsScanCoverage(scanCoverage, secretResult)
 	secretCount := 0
+	seenSecretFingerprints := map[string]bool{}
 	for _, finding := range secretResult.Findings {
+		if finding.Fingerprint != "" {
+			seenSecretFingerprints[finding.Fingerprint] = true
+		}
 		evidence, _ := json.Marshal(finding.Evidence)
 		if _, err := w.st.UpsertFinding(ctx, payload.OrganizationID, payload.RepositoryID, scanRunID, commitSHA, store.FindingRecord{
 			Engine:      "betterleaks",
@@ -1342,10 +1343,15 @@ func (w *worker) runRepositoryScan(ctx context.Context, log *slog.Logger, job *s
 		}
 		secretCount++
 	}
-	if secretCount > 0 {
+	coverageComplete := secretResult.Outcome == scanner.OutcomeSuccess
+	historyCount, historyComplete := w.scanRepositoryHistory(ctx, log, payload, commitSHA, token, scanRunID, seenSecretFingerprints, scanCoverage)
+	secretCount += historyCount
+	if historyCount > 0 {
 		scanOutcome = "findings"
 	}
-	coverageComplete := secretResult.Outcome == scanner.OutcomeSuccess
+	if !historyComplete {
+		coverageComplete = false
+	}
 	if !coverageComplete {
 		scanOutcome = "incomplete"
 	}
