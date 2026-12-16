@@ -181,6 +181,9 @@ if osv.get("outcome") != "complete":
     raise SystemExit(f"unexpected OSV-Scanner outcome in coverage: {osv}")
 if "2.7.1" not in str(osv.get("scanner_version", "")):
     raise SystemExit(f"missing OSV-Scanner version: {osv}")
+attribution = coverage.get("attribution") or {}
+if attribution.get("scope") != "full" or int(attribution.get("new", -1)) < 1:
+    raise SystemExit(f"unexpected scan attribution metadata: {attribution}")
 if int(findings) < 1:
     raise SystemExit(f"expected at least one betterleaks finding, got {findings}")
 if int(sboms) < 2:

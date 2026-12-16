@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -156,6 +158,51 @@ func (w *worker) syncOSVOfflineDatabases(ctx context.Context, log *slog.Logger, 
 		log.Warn("OSV offline database sync incomplete", "error", err)
 	}
 	return stats, err
+}
+
+func missingOSVDatabaseEcosystems(directory string, inventory sca.Inventory) []string {
+	directory = strings.TrimSpace(directory)
+	if directory == "" {
+		return nil
+	}
+	seen := map[string]bool{}
+	missing := []string{}
+	for _, pkg := range inventory.Packages {
+		ecosystem := sca.OSVEcosystem(pkg.Ecosystem)
+		if ecosystem == "" || seen[ecosystem] {
+			continue
+		}
+		seen[ecosystem] = true
+		path := filepath.Join(directory, "osv-scalibr", ecosystem, "all.zip")
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+			continue
+		}
+		missing = append(missing, ecosystem)
+	}
+	sort.Strings(missing)
+	return missing
+}
+
+// enqueueMissingOSVDatabaseSync schedules an osv.sync job when the offline
+// database is missing ecosystems discovered by a scan. Deduplication avoids
+// piling up duplicate jobs while a sync is active.
+func (w *worker) enqueueMissingOSVDatabaseSync(ctx context.Context, log *slog.Logger, inventory sca.Inventory) {
+	if w.st == nil || (w.osvScannerMode() != "runner" && w.osvScannerMode() != "local") {
+		return
+	}
+	missing := missingOSVDatabaseEcosystems(w.opts.OSVDatabaseDir, inventory)
+	if len(missing) == 0 {
+		return
+	}
+	dedupe := "osv-db-bootstrap:" + strings.Join(missing, ",")
+	jobID, err := w.st.EnqueueJob(ctx, "osv.sync", []byte(`{}`), dedupe)
+	if err != nil {
+		log.Warn("enqueue OSV database bootstrap sync failed", "ecosystems", missing, "error", err)
+		return
+	}
+	if jobID != "" {
+		log.Info("queued OSV database bootstrap sync", "ecosystems", missing, "job_id", jobID)
+	}
 }
 
 func splitCommaList(value string) []string {

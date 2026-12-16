@@ -117,13 +117,27 @@
     from existing inventory packages on the next `osv.sync` run (startup/every
     6h). Note the npm archive is large (~220 MB); sync is conditional via
     ETag/Last-Modified and atomic.
+  - Archive downloads are validated as zip archives with safe entry paths
+    before atomic replacement; corrupted downloads never overwrite an existing
+    database. Missing ecosystems discovered by scans enqueue a deduplicated
+    `osv.sync` bootstrap job automatically.
   - Verify `GET /readyz` on `scanner-runner` succeeds (it also checks the
-    configured OSV DB volume exists when set) and check `advisory_sync_runs`
-    stats for `osv_db` downloads/errors. A missing database produces an
-    explicit incomplete-coverage limitation (`scanners.osv`) rather than a
-    clean result.
+    configured OSV DB volume exists when set) and check
+    `GET /api/v1/advisory-sync` (maintainer/admin) for `osv_db` download and
+    error stats. A missing database produces an explicit incomplete-coverage
+    limitation (`scanners.osv`) rather than a clean result.
   - `GET /api/v1/scan-runs` exposes `coverage.scanners.osv` alongside
-    `secrets` and `syft` metadata.
+    `secrets` and `syft` metadata, plus `coverage.attribution`
+    (`new`/`existing`/`resolved`, scope `full` or `pull_request`).
+- **Scheduled scans**: set `PURPLEPANTHER_SCHEDULED_SCAN_INTERVAL` (for example
+  `6h`; disabled by default when unset or `0`) to enqueue standard scans for
+  active repositories, least-recently-scanned first. Limit per cycle with
+  `PURPLEPANTHER_SCHEDULED_SCAN_LIMIT` (default 100, max 1000). Jobs deduplicate
+  while queued/running.
+- **Load smoke test**: run `python3 scripts/load-test.py --url
+  http://localhost:8080 --duration 30 --concurrency 16` against a staging
+  stack; it exercises `/readyz` and `/api/v1/version` and exits non-zero on
+  errors.
 - **TLS/mTLS**: the runner supports TLS 1.2+ with optional client certificate
   verification. Configure server files via
   `PURPLEPANTHER_RUNNER_TLS_CERT_FILE`, `PURPLEPANTHER_RUNNER_TLS_KEY_FILE`,

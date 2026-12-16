@@ -774,10 +774,28 @@ paths:
                         error: { type: string }
                         coverage:
                           type: object
-                          description: Scanner metadata persisted by the worker, including scanners.{secrets,syft,osv}.{mode,outcome,scanner_version,coverage_status,duration_ms,limitations}
+                          description: Scanner metadata persisted by the worker, including scanners.{secrets,syft,osv}.{mode,outcome,scanner_version,coverage_status,duration_ms,limitations} and attribution.{new,existing,resolved,scope}
                         started_at: { type: string, format: date-time }
                         finished_at: { type: string, format: date-time }
                         created_at: { type: string, format: date-time }
+  /api/v1/advisory-sync:
+    get:
+      tags: [operations]
+      description: Recent OSV/advisory synchronization runs, including OSV offline database download stats and errors.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Advisory sync runs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  advisory_sync_runs:
+                    type: array
+                    items: { type: object, additionalProperties: true }
+        '403': { description: Maintainer role required }
   /api/v1/jobs:
     get:
       tags: [operations]

@@ -16,6 +16,8 @@ func clearConfigEnv(t *testing.T) {
 		"PURPLEPANTHER_SCANNER_RUNNER_TOKEN",
 		"PURPLEPANTHER_SECRETS_MODE",
 		"PURPLEPANTHER_SYFT_MODE",
+		"PURPLEPANTHER_SCHEDULED_SCAN_INTERVAL",
+		"PURPLEPANTHER_SCHEDULED_SCAN_LIMIT",
 		"PURPLEPANTHER_OSV_SCANNER_MODE",
 		"PURPLEPANTHER_OSV_SCANNER_BINARY",
 		"PURPLEPANTHER_OSV_SCANNER_TIMEOUT",
@@ -70,6 +72,9 @@ func TestLoadDefaultsToLocalWithoutRunnerURL(t *testing.T) {
 	}
 	if cfg.RunnerScannerImageOSV != "purplepanther-scanner-osv:v2.7.1-local" || cfg.RunnerOSVTimeout != 2*time.Minute {
 		t.Fatalf("unexpected OSV runner defaults: image=%q timeout=%s", cfg.RunnerScannerImageOSV, cfg.RunnerOSVTimeout)
+	}
+	if cfg.ScheduledScanInterval != 0 || cfg.ScheduledScanLimit != 100 {
+		t.Fatalf("unexpected scheduled scan defaults: interval=%s limit=%d", cfg.ScheduledScanInterval, cfg.ScheduledScanLimit)
 	}
 	if cfg.RunnerScanConcurrency != 1 || cfg.RunnerScanTimeout != 2*time.Minute {
 		t.Fatalf("unexpected scan defaults: concurrency=%d timeout=%s", cfg.RunnerScanConcurrency, cfg.RunnerScanTimeout)

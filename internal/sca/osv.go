@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -128,11 +129,13 @@ type NormalizedOSVAdvisory struct {
 	RawDigest  string
 }
 
-// FixedVersionForQuery derives a fixed version from an advisory's affected
-// ranges for the queried package context.
-func FixedVersionForQuery(vuln OSVVulnerability, ecosystem, name string) string {
+// FixedVersionForQuery derives the nearest fixed version from an advisory's
+// affected ranges for the queried package context.
+func FixedVersionForQuery(vuln OSVVulnerability, ecosystem, name, version string) string {
 	targetEcosystem := OSVEcosystem(ecosystem)
 	targetName := NormalizeOSVPackageName(ecosystem, name)
+	version = strings.TrimSpace(version)
+	candidate := ""
 	for _, affected := range vuln.Affected {
 		if affected.Package.Name == "" {
 			continue
@@ -146,14 +149,105 @@ func FixedVersionForQuery(vuln OSVVulnerability, ecosystem, name string) string 
 			continue
 		}
 		for _, affectedRange := range affected.Ranges {
+			introduced := ""
 			for _, event := range affectedRange.Events {
-				if fixed := strings.TrimSpace(event.Fixed); fixed != "" {
-					return fixed
+				if value := strings.TrimSpace(event.Introduced); value != "" {
+					introduced = value
+				}
+				fixed := strings.TrimSpace(event.Fixed)
+				if fixed == "" {
+					continue
+				}
+				if version == "" {
+					if candidate == "" {
+						candidate = fixed
+					}
+					continue
+				}
+				// Select the fixed event in the range whose introduced bound
+				// is at or before the queried version and whose fixed bound is
+				// strictly after it.
+				if introduced != "" && introduced != "0" && compareOSVVersions(version, introduced) < 0 {
+					continue
+				}
+				if compareOSVVersions(fixed, version) <= 0 {
+					continue
+				}
+				if candidate == "" || compareOSVVersions(fixed, candidate) < 0 {
+					candidate = fixed
 				}
 			}
 		}
 	}
-	return ""
+	return candidate
+}
+
+// compareOSVVersions provides a deterministic order for common version
+// formats (numeric dotted segments with optional leading v/prerelease suffix).
+func compareOSVVersions(a, b string) int {
+	normalize := func(value string) ([]string, string) {
+		value = strings.TrimSpace(strings.TrimPrefix(strings.ToLower(value), "v"))
+		pre := ""
+		if index := strings.IndexAny(value, "-+"); index >= 0 {
+			pre = value[index+1:]
+			value = value[:index]
+		}
+		return strings.Split(value, "."), pre
+	}
+	partsA, preA := normalize(a)
+	partsB, preB := normalize(b)
+	maxParts := len(partsA)
+	if len(partsB) > maxParts {
+		maxParts = len(partsB)
+	}
+	for i := 0; i < maxParts; i++ {
+		segmentA, segmentB := "0", "0"
+		if i < len(partsA) {
+			segmentA = partsA[i]
+		}
+		if i < len(partsB) {
+			segmentB = partsB[i]
+		}
+		if segmentA == segmentB {
+			continue
+		}
+		numA, errA := strconv.Atoi(leadingDigits(segmentA))
+		numB, errB := strconv.Atoi(leadingDigits(segmentB))
+		if errA == nil && errB == nil && leadingDigits(segmentA) != "" && leadingDigits(segmentB) != "" {
+			if numA != numB {
+				if numA < numB {
+					return -1
+				}
+				return 1
+			}
+			continue
+		}
+		if segmentA < segmentB {
+			return -1
+		}
+		return 1
+	}
+	if preA == preB {
+		return 0
+	}
+	if preA == "" {
+		return 1
+	}
+	if preB == "" {
+		return -1
+	}
+	if preA < preB {
+		return -1
+	}
+	return 1
+}
+
+func leadingDigits(value string) string {
+	end := 0
+	for end < len(value) && value[end] >= '0' && value[end] <= '9' {
+		end++
+	}
+	return value[:end]
 }
 
 // NormalizeOSVResults flattens querybatch results into deduplicated advisory
@@ -208,7 +302,7 @@ func NormalizeOSVResults(queries []OSVQuery, results []OSVResult) []NormalizedOS
 				"package":   NormalizeOSVPackageName(query.Package.Ecosystem, query.Package.Name),
 				"version":   query.Version,
 			}
-			if fixed := FixedVersionForQuery(vuln, query.Package.Ecosystem, query.Package.Name); fixed != "" {
+			if fixed := FixedVersionForQuery(vuln, query.Package.Ecosystem, query.Package.Name, query.Version); fixed != "" {
 				entry["fixed_version"] = fixed
 			}
 			key := fmt.Sprintf("%v|%v|%v|%v", entry["ecosystem"], entry["package"], entry["version"], entry["fixed_version"])

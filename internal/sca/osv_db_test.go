@@ -111,6 +111,33 @@ func TestSyncOSVDatabasesConditionalDownloadAndAtomicUpdate(t *testing.T) {
 	}
 }
 
+func TestSyncOSVDatabasesRejectsInvalidArchiveWithoutReplacingGoodFile(t *testing.T) {
+	dir := t.TempDir()
+	ecosystemDir := filepath.Join(dir, "osv-scalibr", "npm")
+	if err := os.MkdirAll(ecosystemDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	existing := makeTestOSVDBZip(t, "GHSA-good")
+	archivePath := filepath.Join(ecosystemDir, "all.zip")
+	if err := os.WriteFile(archivePath, existing, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("this is not a zip archive"))
+	}))
+	defer server.Close()
+	results, err := SyncOSVDatabases(context.Background(), OSVDatabaseOptions{
+		Directory: dir, BaseURL: server.URL, Ecosystems: []string{"npm"}, HTTPClient: server.Client(),
+	})
+	if err == nil || results[0].Status != "error" || !strings.Contains(results[0].Error, "invalid OSV database archive") {
+		t.Fatalf("expected archive validation error, got results=%+v err=%v", results, err)
+	}
+	preserved, _ := os.ReadFile(archivePath)
+	if !bytes.Equal(preserved, existing) {
+		t.Fatal("invalid archive replaced the previous good database")
+	}
+}
+
 func TestSyncOSVDatabasesRejectsInvalidEcosystemAndOversizedArchive(t *testing.T) {
 	dir := t.TempDir()
 	if _, err := SyncOSVDatabases(context.Background(), OSVDatabaseOptions{

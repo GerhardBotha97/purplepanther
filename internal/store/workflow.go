@@ -112,6 +112,41 @@ type RepositoryTarget struct {
 	Archived       bool
 }
 
+// ListRepositoriesForScheduledScan returns active repositories ordered by
+// least-recent successful scan, bounded by limit.
+func (s *Store) ListRepositoriesForScheduledScan(ctx context.Context, limit int) ([]RepositoryTarget, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 100
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT r.id::text, r.organization_id::text, r.owner, r.name, r.full_name,
+			r.default_branch, gi.installation_id, r.archived
+		FROM repositories r
+		JOIN github_installations gi ON gi.id = r.installation_id
+		WHERE NOT r.archived AND r.full_name <> 'demo/purplepanther'
+		ORDER BY COALESCE((
+			SELECT max(sr.created_at)
+			FROM scan_runs sr
+			WHERE sr.repository_id = r.id AND sr.status = 'succeeded'
+		), to_timestamp(0)), r.full_name
+		LIMIT $1
+	`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list repositories for scheduled scan: %w", err)
+	}
+	defer rows.Close()
+	var out []RepositoryTarget
+	for rows.Next() {
+		var target RepositoryTarget
+		if err := rows.Scan(&target.ID, &target.OrganizationID, &target.Owner, &target.Name, &target.FullName,
+			&target.DefaultBranch, &target.InstallationID, &target.Archived); err != nil {
+			return nil, fmt.Errorf("scan scheduled repository: %w", err)
+		}
+		out = append(out, target)
+	}
+	return out, rows.Err()
+}
+
 // GetRepositoryTarget returns one repository with its GitHub installation id.
 func (s *Store) GetRepositoryTarget(ctx context.Context, id string) (RepositoryTarget, error) {
 	var target RepositoryTarget
@@ -361,6 +396,30 @@ func (s *Store) ReconcileFindings(ctx context.Context, repositoryID, scanRunID s
 		return 0, fmt.Errorf("reconcile findings: %w", err)
 	}
 	return tag.RowsAffected(), nil
+}
+
+// CountNewFindingsForScan returns distinct findings observed by a scan run
+// split into findings never seen before and findings with prior occurrences.
+func (s *Store) CountNewFindingsForScan(ctx context.Context, scanRunID string) (int, int, error) {
+	var current, fresh int
+	err := s.pool.QueryRow(ctx, `
+		WITH current_findings AS (
+			SELECT DISTINCT finding_id FROM finding_occurrences WHERE scan_run_id = $1
+		)
+		SELECT count(*),
+			count(*) FILTER (
+				WHERE NOT EXISTS (
+					SELECT 1 FROM finding_occurrences prior
+					WHERE prior.finding_id = current_findings.finding_id
+					  AND prior.scan_run_id <> $1
+				)
+			)
+		FROM current_findings
+	`, scanRunID).Scan(&current, &fresh)
+	if err != nil {
+		return 0, 0, fmt.Errorf("count scan attribution: %w", err)
+	}
+	return fresh, current - fresh, nil
 }
 
 // ListScanRuns returns recent scan runs.

@@ -150,7 +150,7 @@ func ParseOSVScannerJSON(data []byte, workspaceRoot string) (OSVScannerResult, e
 					continue
 				}
 				seenFindings[findingKey] = true
-				fixedVersion := FixedVersionForQuery(vuln, pkg.Ecosystem, pkg.Name)
+				fixedVersion := FixedVersionForQuery(vuln, pkg.Ecosystem, pkg.Name, pkg.Version)
 				result.Findings = append(result.Findings, OSVScannerFinding{
 					ID:           strings.TrimSpace(vuln.ID),
 					Summary:      strings.TrimSpace(vuln.Summary),

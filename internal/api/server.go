@@ -107,6 +107,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/jobs", s.requireRole(auth.RoleMaintainer, s.jobs))
 	mux.HandleFunc("GET /api/v1/ai-runs", s.requireRole(auth.RoleMaintainer, s.aiRuns))
 	mux.HandleFunc("GET /api/v1/scan-runs", s.requireRole(auth.RoleViewer, s.scanRuns))
+	mux.HandleFunc("GET /api/v1/advisory-sync", s.requireRole(auth.RoleMaintainer, s.advisorySyncRuns))
 	mux.HandleFunc("GET /api/v1/dependencies", s.requireRole(auth.RoleViewer, s.dependencies))
 	mux.HandleFunc("GET /api/v1/sboms", s.requireRole(auth.RoleViewer, s.sboms))
 	mux.HandleFunc("GET /api/v1/sboms/{id}", s.requireRole(auth.RoleViewer, s.downloadSBOM))
@@ -1659,6 +1660,25 @@ func (s *Server) scanRuns(w http.ResponseWriter, r *http.Request) {
 		out = []store.ScanRun{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"scan_runs": out})
+}
+
+func (s *Server) advisorySyncRuns(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	limit, _ := pageParams(r, 20)
+	if limit > 100 {
+		limit = 100
+	}
+	out, err := s.store.ListAdvisorySyncRuns(ctx, limit)
+	if err != nil {
+		s.log.Error("list advisory sync runs failed", "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "advisory sync runs unavailable"})
+		return
+	}
+	if out == nil {
+		out = []store.AdvisorySyncRun{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"advisory_sync_runs": out})
 }
 
 func (s *Server) dependencies(w http.ResponseWriter, r *http.Request) {

@@ -25,14 +25,16 @@ type Config struct {
 	BootstrapAdminName string
 	Enforce            bool
 
-	WorkerPollInterval time.Duration
-	WorkerLease        time.Duration
-	WorkerID           string
-	WorkspaceDir       string
-	DemoRoot           string
-	DataDir            string
-	EncryptionKey      string
-	EncryptionKeyFile  string
+	WorkerPollInterval    time.Duration
+	WorkerLease           time.Duration
+	WorkerID              string
+	ScheduledScanInterval time.Duration
+	ScheduledScanLimit    int
+	WorkspaceDir          string
+	DemoRoot              string
+	DataDir               string
+	EncryptionKey         string
+	EncryptionKeyFile     string
 
 	AIBaseURL         string
 	AIAPIKey          string
@@ -192,6 +194,17 @@ func Load() (Config, error) {
 	}
 	if cfg.WorkerLease, err = envDuration("PURPLEPANTHER_WORKER_LEASE", 5*time.Minute); err != nil {
 		return Config{}, err
+	}
+	if raw := strings.TrimSpace(os.Getenv("PURPLEPANTHER_SCHEDULED_SCAN_INTERVAL")); raw != "" && raw != "0" && raw != "0s" {
+		if cfg.ScheduledScanInterval, err = envDuration("PURPLEPANTHER_SCHEDULED_SCAN_INTERVAL", 0); err != nil {
+			return Config{}, err
+		}
+	}
+	if cfg.ScheduledScanLimit, err = envInt("PURPLEPANTHER_SCHEDULED_SCAN_LIMIT", 100); err != nil {
+		return Config{}, err
+	}
+	if cfg.ScheduledScanLimit > 1000 {
+		return Config{}, fmt.Errorf("PURPLEPANTHER_SCHEDULED_SCAN_LIMIT must be at most 1000")
 	}
 	if cfg.AITimeout, err = envDuration("PURPLEPANTHER_AI_TIMEOUT", 2*time.Minute); err != nil {
 		return Config{}, err

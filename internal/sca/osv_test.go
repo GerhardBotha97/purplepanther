@@ -119,6 +119,31 @@ func TestNormalizeOSVResultsExtractsFixedVersionAndMergesBatches(t *testing.T) {
 	}
 }
 
+func TestFixedVersionForQuerySelectsNearestFixedRange(t *testing.T) {
+	advisory := OSVVulnerability{
+		ID: "GHSA-multi-range",
+		Affected: []OSVAffected{{
+			Package: OSVPackage{Ecosystem: "npm", Name: "example"},
+			Ranges: []OSVRange{{
+				Type: "SEMVER",
+				Events: []OSVEvent{
+					{Introduced: "0"}, {Fixed: "1.2.0"},
+					{Introduced: "2.0.0"}, {Fixed: "2.1.0"},
+				},
+			}},
+		}},
+	}
+	if got := FixedVersionForQuery(advisory, "npm", "example", "1.1.0"); got != "1.2.0" {
+		t.Fatalf("fixed for 1.1.0 = %q, want 1.2.0", got)
+	}
+	if got := FixedVersionForQuery(advisory, "npm", "example", "2.0.5"); got != "2.1.0" {
+		t.Fatalf("fixed for 2.0.5 = %q, want 2.1.0", got)
+	}
+	if got := FixedVersionForQuery(advisory, "npm", "example", "2.5.0"); got != "" {
+		t.Fatalf("fixed for unaffected 2.5.0 = %q, want empty", got)
+	}
+}
+
 func TestOSVEcosystemMappingsBroadened(t *testing.T) {
 	cases := map[string]string{
 		"gradle": "Maven", "dotnet": "NuGet", "swiftpm": "SwiftURL",

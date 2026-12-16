@@ -4,7 +4,52 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 )
+
+// AdvisorySyncRun is one persisted advisory/OSV database synchronization run.
+type AdvisorySyncRun struct {
+	ID         string          `json:"id"`
+	Source     string          `json:"source"`
+	Generation string          `json:"generation,omitempty"`
+	Status     string          `json:"status"`
+	Error      string          `json:"error,omitempty"`
+	Stats      json.RawMessage `json:"stats,omitempty"`
+	StartedAt  time.Time       `json:"started_at"`
+	FinishedAt *time.Time      `json:"finished_at,omitempty"`
+}
+
+// ListAdvisorySyncRuns returns recent advisory sync runs and OSV database
+// download stats for operations monitoring.
+func (s *Store) ListAdvisorySyncRuns(ctx context.Context, limit int) ([]AdvisorySyncRun, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id::text, source, COALESCE(generation, ''), status, COALESCE(error, ''),
+			COALESCE(stats, '{}'::jsonb)::text, started_at, finished_at
+		FROM advisory_sync_runs
+		ORDER BY started_at DESC
+		LIMIT $1
+	`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list advisory sync runs: %w", err)
+	}
+	defer rows.Close()
+	var out []AdvisorySyncRun
+	for rows.Next() {
+		var run AdvisorySyncRun
+		var stats string
+		if err := rows.Scan(&run.ID, &run.Source, &run.Generation, &run.Status, &run.Error, &stats, &run.StartedAt, &run.FinishedAt); err != nil {
+			return nil, fmt.Errorf("scan advisory sync run: %w", err)
+		}
+		if stats != "" {
+			run.Stats = json.RawMessage(stats)
+		}
+		out = append(out, run)
+	}
+	return out, rows.Err()
+}
 
 // SyncedAdvisory is a non-withdrawn advisory row from a synced generation.
 type SyncedAdvisory struct {

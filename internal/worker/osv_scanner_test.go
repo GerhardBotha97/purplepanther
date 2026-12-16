@@ -1,6 +1,8 @@
 package worker
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -193,9 +195,46 @@ exit 1
 	}
 }
 
+func TestMissingOSVDatabaseEcosystems(t *testing.T) {
+	dir := t.TempDir()
+	inventory := sca.Inventory{Packages: []sca.Package{
+		{Ecosystem: "npm", Name: "lodash", Version: "4.17.20"},
+		{Ecosystem: "PyPI", Name: "requests", Version: "2.25.0"},
+		{Ecosystem: "Go", Name: "example", Version: "1.0.0"},
+		{Ecosystem: "Go", Name: "other", Version: "1.0.0"},
+	}}
+	missing := missingOSVDatabaseEcosystems(dir, inventory)
+	if strings.Join(missing, ",") != "Go,PyPI,npm" {
+		t.Fatalf("missing = %v, want Go,PyPI,npm", missing)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "osv-scalibr", "npm"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "osv-scalibr", "npm", "all.zip"), []byte("x"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	missing = missingOSVDatabaseEcosystems(dir, inventory)
+	if strings.Join(missing, ",") != "Go,PyPI" {
+		t.Fatalf("after npm seed missing = %v, want Go,PyPI", missing)
+	}
+	if got := missingOSVDatabaseEcosystems("", inventory); len(got) != 0 {
+		t.Fatalf("empty dir should not enqueue: %v", got)
+	}
+}
+
 func TestSyncOSVOfflineDatabasesDerivesEcosystems(t *testing.T) {
+	var archive bytes.Buffer
+	zipWriter := zip.NewWriter(&archive)
+	file, err := zipWriter.Create("GHSA-test.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = file.Write([]byte(`{"id":"GHSA-test"}`))
+	if err := zipWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("zipdata"))
+		_, _ = w.Write(archive.Bytes())
 	}))
 	defer server.Close()
 	w := &worker{opts: Options{

@@ -120,6 +120,26 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Logg
 		}
 	}
 	enqueueOSVSync()
+	if cfg.ScheduledScanInterval > 0 {
+		enqueueScheduledScans := func() {
+			if err := w.enqueueScheduledScans(ctx, log); err != nil {
+				log.Error("enqueue scheduled scans failed", "error", err)
+			}
+		}
+		enqueueScheduledScans()
+		scheduledScans := time.NewTicker(cfg.ScheduledScanInterval)
+		defer scheduledScans.Stop()
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-scheduledScans.C:
+					enqueueScheduledScans()
+				}
+			}
+		}()
+	}
 
 	log.Info("worker started", "worker_id", id)
 	if w.opts.GitHub != nil {
@@ -361,6 +381,7 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 	w.recordSecretsScanCoverage(scanCoverage, secretResult)
 
 	secretCount := 0
+	existingBaselineCount := 0
 	maxSeverityFound := ""
 	for _, finding := range secretResult.Findings {
 		existing, baseErr := w.st.FindingFromRepositoryBaseline(ctx, payload.RepositoryID, "betterleaks", finding.Fingerprint)
@@ -368,6 +389,7 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 			return fmt.Errorf("check secret baseline: %w", baseErr)
 		}
 		if existing {
+			existingBaselineCount++
 			continue
 		}
 		maxSeverityFound = higherSeverity(maxSeverityFound, finding.Severity)
@@ -434,6 +456,7 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 	} else {
 		secretSummary += " Advisory mode; this check does not block merges."
 	}
+	w.recordScanAttribution(ctx, log, scanCoverage, scanRunID, 0, existingBaselineCount, "pull_request")
 	if stale, staleErr := w.st.HasNewerPullRequestRevision(ctx, payload.RepositoryID, payload.Number, payload.HeadSHA, job.CreatedAt); staleErr == nil && stale {
 		scanStatus, scanOutcome, scanErr = "cancelled", "superseded", "superseded by a newer pull request revision"
 		log.Info("skipping superseded pull request scan before publication", "number", payload.Number, "head_sha", payload.HeadSHA)
@@ -521,6 +544,7 @@ func (w *worker) runPullRequest(ctx context.Context, log *slog.Logger, job *stor
 					if baseErr != nil {
 						log.Warn("check AI finding baseline failed", "error", baseErr)
 					} else if existing {
+						existingBaselineCount++
 						continue
 					}
 					aiMaxSeverity = higherSeverity(aiMaxSeverity, finding.Severity)
@@ -625,6 +649,47 @@ func (w *worker) graphRepository(ctx context.Context, log *slog.Logger, organiza
 }
 
 const graphBackfillBatchSize = 5
+
+func (w *worker) enqueueScheduledScans(ctx context.Context, log *slog.Logger) error {
+	if w.opts.GitHub == nil {
+		return nil
+	}
+	limit := w.cfg.ScheduledScanLimit
+	if limit <= 0 {
+		limit = 100
+	}
+	targets, err := w.st.ListRepositoriesForScheduledScan(ctx, limit)
+	if err != nil {
+		return err
+	}
+	queued := 0
+	for _, target := range targets {
+		payload, err := json.Marshal(jobs.ScanRepository{
+			OrganizationID: target.OrganizationID,
+			RepositoryID:   target.ID,
+			InstallationID: target.InstallationID,
+			Owner:          target.Owner,
+			Repo:           target.Name,
+			Ref:            target.DefaultBranch,
+		})
+		if err != nil {
+			log.Warn("encode scheduled scan payload failed", "repository", target.FullName, "error", err)
+			continue
+		}
+		jobID, err := w.st.EnqueueJob(ctx, "scan.repository", payload, "scheduled-scan:"+target.ID)
+		if err != nil {
+			log.Warn("enqueue scheduled scan failed", "repository", target.FullName, "error", err)
+			continue
+		}
+		if jobID != "" {
+			queued++
+		}
+	}
+	if queued > 0 {
+		log.Info("scheduled repository scans queued", "count", queued)
+	}
+	return nil
+}
 
 // enqueueMissingRepositoryGraphs keeps up to graphBackfillBatchSize map jobs in
 // flight so every connected repository receives its own graph even before it
@@ -924,6 +989,7 @@ func (w *worker) runSupplyChain(ctx context.Context, log *slog.Logger, organizat
 		sboms++
 	}
 
+	w.enqueueMissingOSVDatabaseSync(ctx, log, inventory)
 	log.Info("supply chain analysis complete",
 		"dependencies", len(inventory.Packages),
 		"advisories", len(matches),
@@ -1135,13 +1201,18 @@ func (w *worker) runDemo(ctx context.Context, log *slog.Logger, job *store.Job) 
 		log.Warn("demo supply chain coverage incomplete", "limitations", supply.Limitations)
 		scanOutcome = "incomplete"
 	}
+	resolvedCount := 0
 	if scanOutcome != "incomplete" {
 		if count, err := w.st.ReconcileFindings(ctx, payload.RepositoryID, scanRunID, []string{"betterleaks", "sca", "license"}); err != nil {
 			log.Error("reconcile demo findings failed", "error", err)
-		} else if count > 0 {
-			log.Info("marked unobserved deterministic findings remediated", "count", count)
+		} else {
+			resolvedCount = int(count)
+			if count > 0 {
+				log.Info("marked unobserved deterministic findings remediated", "count", count)
+			}
 		}
 	}
+	w.recordScanAttribution(ctx, log, scanCoverage, scanRunID, resolvedCount, 0, "full")
 	log.Info("demo scan complete", "secrets", secretCount, "dependencies", supply.Dependencies, "advisories", supply.Advisories, "licenses", supply.LicenseFindings, "sboms", supply.SBOMs)
 	w.sendNotification(ctx, log, notify.Event{
 		Type:       "demo_scan",
@@ -1371,13 +1442,18 @@ func (w *worker) runRepositoryScan(ctx context.Context, log *slog.Logger, job *s
 			}
 		}
 	}
+	resolvedCount := 0
 	if coverageComplete {
 		if count, err := w.st.ReconcileFindings(ctx, payload.RepositoryID, scanRunID, []string{"betterleaks", "sca", "license"}); err != nil {
 			log.Error("reconcile repository findings failed", "error", err)
-		} else if count > 0 {
-			log.Info("marked unobserved deterministic findings remediated", "count", count)
+		} else {
+			resolvedCount = int(count)
+			if count > 0 {
+				log.Info("marked unobserved deterministic findings remediated", "count", count)
+			}
 		}
 	}
+	w.recordScanAttribution(ctx, log, scanCoverage, scanRunID, resolvedCount, 0, "full")
 
 	findingCount := secretCount + supply.Advisories + supply.LicenseFindings + aiFindingCount
 	log.Info("repository scan complete",

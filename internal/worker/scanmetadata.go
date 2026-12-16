@@ -1,7 +1,9 @@
 package worker
 
 import (
+	"context"
 	"encoding/json"
+	"log/slog"
 	"strings"
 
 	"github.com/purplepanther/purplepanther/internal/scanner"
@@ -73,6 +75,24 @@ func addScannerCoverage(coverage map[string]any, scannerName string, metadata sc
 		coverage["scanners"] = scanners
 	}
 	scanners[scannerName] = metadata
+}
+
+func (w *worker) recordScanAttribution(ctx context.Context, log *slog.Logger, coverage map[string]any, scanRunID string, resolved, skippedExisting int, scope string) {
+	if coverage == nil || scanRunID == "" || w.st == nil {
+		return
+	}
+	fresh, existing, err := w.st.CountNewFindingsForScan(ctx, scanRunID)
+	if err != nil {
+		log.Warn("scan attribution calculation failed", "error", err)
+		return
+	}
+	existing += skippedExisting
+	coverage["attribution"] = map[string]any{
+		"new":      fresh,
+		"existing": existing,
+		"resolved": resolved,
+		"scope":    scope,
+	}
 }
 
 func marshalScanCoverage(coverage map[string]any) []byte {

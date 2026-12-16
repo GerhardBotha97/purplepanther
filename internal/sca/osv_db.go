@@ -1,6 +1,7 @@
 package sca
 
 import (
+	"archive/zip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -226,6 +227,12 @@ func installOSVDatabaseArchive(ctx context.Context, body io.Reader, ecosystemDir
 		result.Error = err.Error()
 		return result, err
 	}
+	if err := validateOSVArchive(tempPath); err != nil {
+		cleanup()
+		result.Status = "error"
+		result.Error = err.Error()
+		return result, err
+	}
 	if err := os.Chmod(tempPath, 0o640); err != nil {
 		_ = os.Remove(tempPath)
 		result.Status = "error"
@@ -261,4 +268,31 @@ func installOSVDatabaseArchive(ctx context.Context, body io.Reader, ecosystemDir
 	result.Status = "downloaded"
 	result.Bytes = written
 	return result, nil
+}
+
+func validateOSVArchive(path string) error {
+	archive, err := zip.OpenReader(path)
+	if err != nil {
+		return fmt.Errorf("invalid OSV database archive: %w", err)
+	}
+	defer archive.Close()
+	entryCount := 0
+	for _, entry := range archive.File {
+		name := strings.ReplaceAll(entry.Name, "\\", "/")
+		clean := filepath.ToSlash(filepath.Clean(name))
+		if name == "" || strings.HasPrefix(name, "/") || clean == ".." || strings.HasPrefix(clean, "../") {
+			return fmt.Errorf("invalid OSV database archive entry %q", entry.Name)
+		}
+		if entry.FileInfo().IsDir() {
+			continue
+		}
+		if !strings.HasSuffix(strings.ToLower(name), ".json") {
+			continue
+		}
+		entryCount++
+	}
+	if entryCount == 0 {
+		return fmt.Errorf("invalid OSV database archive: no advisory JSON entries")
+	}
+	return nil
 }

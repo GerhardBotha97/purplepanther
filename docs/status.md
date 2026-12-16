@@ -180,23 +180,25 @@ working slice and the remaining gaps; it is not a production-readiness claim.
 ## Next
 
 1. PR baseline comparison and new/resolved attribution across scans.
-2. Complete OSV database rollout validation at production scale (first-run
-   ecosystem bootstrap, archive integrity validation/monitoring, additional
-   ecosystems, and license metadata enrichment).
+2. Complete OSV database rollout validation at production scale (additional
+   ecosystems, license metadata enrichment, and observed production archive
+   size/monitoring thresholds; first-run bootstrap, archive validation, and
+   advisory-sync monitoring API are implemented).
 3. OIDC sign-in/session cookies, OIDC group mapping, repository membership
    synchronization, and distributed login rate-limit hardening.
 4. Live-model evaluation run against the versioned corpus, code graph, and
    prompt-injection regression expansion.
-5. Operational validation: load tests, restore/rotation drills, internal
-   security review, and production host/rootless-Docker deployment of the
-   separate verification/scanner runners.
-6. Bounded Git history secret scanning, scheduled scans, and standalone
-   verification checks on arbitrary engineer pull requests.
+5. Operational validation: restore/rotation drills, internal security review,
+   and production host/rootless-Docker deployment of the separate
+   verification/scanner runners (load smoke script is implemented).
+6. Bounded Git history secret scanning and standalone verification checks on
+   arbitrary engineer pull requests (scheduled repository scans are implemented).
 
 ## Known limitations
 
-- Full repository scans currently scan the current tree; bounded Git history
-  secret scanning and scheduled scans are not wired yet.
+- Full repository scans currently scan the current tree; scheduled repository
+  scans are supported via `PURPLEPANTHER_SCHEDULED_SCAN_INTERVAL`, but bounded
+  Git history secret scanning is not wired yet.
 - Scanner containers cover Betterleaks `v2.0.2`, Syft `v1.57.2`, and
   OSV-Scanner `v2.7.1` (offline against a synced OSV database volume).
   Compose integration coverage runs real scanner containers via
@@ -216,8 +218,10 @@ working slice and the remaining gaps; it is not a production-readiness claim.
   not implemented yet. License findings remain manual remediation items, and
   AI-generated fixes are reviewed in a normal pull request rather than silently
   committed to the source branch.
-- PR baseline comparison and new/resolved attribution across scans are not
-  implemented yet (newer-revision stale-run fencing is present).
+- Scan-run coverage includes attribution counts (`new`, `existing`, `resolved`,
+  scope `full` or `pull_request`) and stale-revision fencing is present.
+  Per-finding baseline diffing across arbitrary PR base trees (as opposed to
+  repository baseline findings and reconciled full scans) remains future work.
 - AI SAST is advisory and has no live-model release evaluation yet.
 - Production scanner and verification runners still mount a Docker socket
   (TLS/mTLS, digest enforcement, readiness, reaper, metrics, and
@@ -248,10 +252,11 @@ working slice and the remaining gaps; it is not a production-readiness claim.
   license metadata enrichment for those scanners remains limited.
 - License metadata is mostly declared or fixture-provided; license detection and
   SPDX expression edge cases need broader coverage.
-- OSV querybatch advisory generations, withdrawal replay, and offline
-  OSV-Scanner database sync are implemented. Remaining OSV rollout work is
-  production-scale monitoring, first-run ecosystem bootstrap before initial
-  scans, archive integrity validation, and broader license metadata.
+- OSV querybatch advisory generations, withdrawal replay, offline OSV-Scanner
+  database sync, archive integrity validation, first-run missing-ecosystem
+  bootstrap jobs, and advisory-sync operations API are implemented. Remaining
+  OSV rollout work is production-scale monitoring thresholds and broader
+  license metadata.
 - The application is licensed under MIT; third-party dependency and scanner
   notices still need a release review and full upstream license texts before
   distribution.

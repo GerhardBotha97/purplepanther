@@ -1,4 +1,4 @@
-.PHONY: test build web up down migrate eval-mock scanner-images scanner-integration stack-integration notices
+.PHONY: test build web up down migrate eval-mock scanner-images scanner-integration stack-integration notices load-test
 
 test:
 	go test ./...
@@ -34,3 +34,6 @@ stack-integration:
 
 notices:
 	./scripts/check-third-party-notices.sh
+
+load-test:
+	python3 scripts/load-test.py --url $${PURPLEPANTHER_LOAD_URL:-http://localhost:8080}
