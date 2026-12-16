@@ -88,6 +88,16 @@ func Analyze(root string) (Inventory, error) {
 			packages, err = parseGemfileLock(path)
 		case "composer.lock":
 			packages, err = parseComposerLock(path)
+		case "pom.xml":
+			packages, limitations, err = parsePomXML(path)
+		case "gradle.lockfile":
+			packages, limitations, err = parseGradleLockfile(path)
+		case "Package.resolved":
+			packages, limitations, err = parsePackageResolved(path)
+		case "pubspec.lock":
+			packages, limitations, err = parsePubspecLock(path)
+		case "mix.lock":
+			packages, limitations, err = parseMixLock(path)
 		default:
 			return nil
 		}
@@ -392,9 +402,27 @@ func purl(ecosystem, name, version string) string {
 		return "pkg:golang/" + url.PathEscape(name) + "@" + version
 	case "cargo":
 		return "pkg:cargo/" + url.PathEscape(name) + "@" + version
+	case "nuget":
+		return "pkg:nuget/" + url.PathEscape(name) + "@" + urlPathEscape(version)
+	case "gem":
+		return "pkg:gem/" + url.PathEscape(name) + "@" + urlPathEscape(version)
+	case "composer":
+		return "pkg:composer/" + url.PathEscape(name) + "@" + urlPathEscape(version)
+	case "pub":
+		return "pkg:pub/" + url.PathEscape(name) + "@" + urlPathEscape(version)
+	case "swift":
+		return "pkg:swift/" + url.PathEscape(name) + "@" + urlPathEscape(version)
+	case "hex":
+		return "pkg:hex/" + url.PathEscape(name) + "@" + urlPathEscape(version)
+	case "hackage":
+		return "pkg:hackage/" + url.PathEscape(name) + "@" + urlPathEscape(version)
 	default:
 		return ""
 	}
+}
+
+func urlPathEscape(value string) string {
+	return url.PathEscape(value)
 }
 
 func fileExists(root, name string) bool {

@@ -20,6 +20,8 @@ port="${PURPLEPANTHER_SCANNER_TEST_PORT:-18090}"
 token="${PURPLEPANTHER_SCANNER_TEST_TOKEN:-scanner-integration-token}"
 betterleaks_image="${PURPLEPANTHER_RUNNER_IMAGE_BETTERLEAKS:-purplepanther-scanner-betterleaks:local}"
 syft_image="${PURPLEPANTHER_RUNNER_IMAGE_SYFT:-purplepanther-scanner-syft:local}"
+osv_image="${PURPLEPANTHER_RUNNER_IMAGE_OSV:-purplepanther-scanner-osv:v2.7.1-local}"
+osv_volume="${PURPLEPANTHER_OSV_DB_VOLUME:-pp-scan-it-osvdb-$$}"
 alpine_image="alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f"
 raw_canary="ghp_aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dE3fG5"
 
@@ -27,11 +29,13 @@ export PURPLEPANTHER_SCANNER_TEST_PORT="$port"
 export PURPLEPANTHER_RUNNER_TOKEN="$token"
 export PURPLEPANTHER_RUNNER_IMAGE_BETTERLEAKS="$betterleaks_image"
 export PURPLEPANTHER_RUNNER_IMAGE_SYFT="$syft_image"
+export PURPLEPANTHER_RUNNER_IMAGE_OSV="$osv_image"
+export PURPLEPANTHER_OSV_DB_VOLUME="$osv_volume"
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/purplepanther-scan-it.XXXXXX")"
 cleanup() {
   docker compose -f compose.yaml -f scripts/compose.scan-test.yaml down --remove-orphans >/dev/null 2>&1 || true
-  docker volume rm -f pp-scan-it-hardening >/dev/null 2>&1 || true
+  docker volume rm -f pp-scan-it-hardening "$osv_volume" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -39,9 +43,47 @@ trap cleanup EXIT
 echo "Building scanner images..."
 docker build --target scanner-betterleaks -t "$betterleaks_image" .
 docker build --target scanner-syft -t "$syft_image" .
+docker build --target scanner-osv -t "$osv_image" .
 
+echo "Preparing offline OSV database fixture..."
+mkdir -p "$work/osvdb/osv-scalibr/npm"
+python3 - "$work/osvdb/osv-scalibr/npm/all.zip" <<'PY'
+import json
+import sys
+import zipfile
+
+advisory = {
+    "schema_version": "1.6.0",
+    "id": "GHSA-demo-lodash",
+    "modified": "2026-01-01T00:00:00Z",
+    "published": "2026-01-01T00:00:00Z",
+    "summary": "Prototype pollution in lodash",
+    "details": "Crafted paths can mutate Object.prototype.",
+    "aliases": ["CVE-2021-23337"],
+    "affected": [{
+        "package": {"ecosystem": "npm", "name": "lodash", "purl": "pkg:npm/lodash"},
+        "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "4.17.21"}]}],
+    }],
+    "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],
+    "references": [{"type": "ADVISORY", "url": "https://example.invalid/GHSA-demo-lodash"}],
+}
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as archive:
+    archive.writestr("GHSA-demo-lodash.json", json.dumps(advisory))
+# Other ecosystems present in the demo fixture get valid empty offline DB zips.
+import os
+base = os.path.dirname(os.path.dirname(sys.argv[1]))
+for ecosystem in ("PyPI", "Go", "crates.io", "Maven", "NuGet", "RubyGems", "Packagist", "Pub", "SwiftURL", "Hex"):
+    directory = os.path.join(base, ecosystem)
+    os.makedirs(directory, exist_ok=True)
+    with zipfile.ZipFile(os.path.join(directory, "all.zip"), "w"):
+        pass
+PY
 echo "Starting scanner-runner through Docker Compose..."
 docker compose -f compose.yaml -f scripts/compose.scan-test.yaml up -d --build scanner-runner
+docker volume create "$osv_volume" >/dev/null
+docker create --name "pp-osv-seed-$$" --mount "type=volume,source=${osv_volume},target=/db" --entrypoint /bin/true "$osv_image" >/dev/null
+docker cp "$work/osvdb/." "pp-osv-seed-$$:/db"
+docker rm -f "pp-osv-seed-$$" >/dev/null
 
 healthy=0
 for _ in $(seq 1 60); do
@@ -128,6 +170,10 @@ with open(sys.argv[2], "w") as f:
 PY
 scan "/v1/scan/secrets" "$work/config-spec.json" "$work/config.json"
 
+echo "Running OSV-Scanner offline scan through scanner-runner..."
+printf '%s' '{"scanner":"osv-scanner"}' > "$work/osv-spec.json"
+scan "/v1/scan" "$work/osv-spec.json" "$work/osv.json"
+
 echo "Running concurrent scan requests..."
 scan "/v1/scan/secrets" "$work/secrets-spec.json" "$work/concurrent-a.json" &
 pid_a=$!
@@ -197,6 +243,15 @@ configured = load("config.json")
 if configured.get("outcome") != "complete" or len(configured.get("findings") or []) < 1:
     raise SystemExit(f"expected configured scan finding: {configured}")
 
+osv = load("osv.json")
+if osv.get("scanner") != "osv-scanner" or osv.get("outcome") != "complete":
+    raise SystemExit(f"unexpected OSV-Scanner result: {osv}")
+if "2.7.1" not in str(osv.get("scanner_version", "")):
+    raise SystemExit(f"missing OSV-Scanner version: {osv}")
+osv_findings = osv.get("findings") or []
+if not any(f.get("rule_id") == "GHSA-demo-lodash" and f.get("severity") == "critical" for f in osv_findings):
+    raise SystemExit(f"expected normalized OSV-Scanner finding: {osv_findings}")
+
 for name in ("concurrent-a.json", "concurrent-b.json"):
     result = load(name)
     if result.get("outcome") != "complete":
@@ -207,9 +262,11 @@ print(f"  betterleaks findings={len(secrets.get('findings') or [])} version={sec
 print(f"  betterleaks diff findings={len(diff.get('findings') or [])}")
 print(f"  betterleaks config-injected findings={len(configured.get('findings') or [])}")
 print(f"  syft packages={len(sbom.get('packages') or [])} version={sbom.get('scanner_version')}")
+print(f"  osv-scanner findings={len(osv_findings)} version={osv.get('scanner_version')}")
 PY
 
 metrics="$(curl -fsS "http://127.0.0.1:${port}/metrics")"
 printf '%s\n' "$metrics" | grep -Fq 'purplepanther_runner_scan_requests_total{scanner="betterleaks",outcome="complete"}'
 printf '%s\n' "$metrics" | grep -Fq 'purplepanther_runner_scan_requests_total{scanner="syft",outcome="complete"}'
+printf '%s\n' "$metrics" | grep -Fq 'purplepanther_runner_scan_requests_total{scanner="osv-scanner",outcome="complete"}'
 echo "scanner-runner metrics and readiness checks passed."

@@ -93,31 +93,31 @@ func DefaultRegistry() Registry {
 	add(packageManager("gomod", "Go Modules", "Go", "P0", "implemented", LevelIntelligence,
 		[]string{CapDetect, CapDiscover, CapExtractDependencies, CapGenerateSBOM},
 		[]string{"Go"}, "go.mod inventory and SBOM generation."))
-	add(packageManager("maven", "Maven", "Maven", "P0", "discovery_only", LevelDiscovery,
-		[]string{CapDetect, CapDiscover}, []string{"Java", "Kotlin", "Scala"}, "Detected through pom.xml."))
-	add(packageManager("gradle", "Gradle", "Maven", "P0", "discovery_only", LevelDiscovery,
-		[]string{CapDetect, CapDiscover}, []string{"Java", "Kotlin", "Scala"}, "Detected through Gradle build files and version catalogs."))
-	add(packageManager("nuget", "NuGet", "NuGet", "P0", "discovery_only", LevelDiscovery,
-		[]string{CapDetect, CapDiscover}, []string{"C#"}, "Detected through .csproj, packages.lock.json, and NuGet.config."))
+	add(packageManager("maven", "Maven", "Maven", "P0", "implemented", LevelIntelligence,
+		[]string{CapDetect, CapDiscover, CapExtractDependencies, CapGenerateSBOM}, []string{"Java", "Kotlin", "Scala"}, "pom.xml dependency inventory and SBOM generation."))
+	add(packageManager("gradle", "Gradle", "Maven", "P0", "implemented", LevelIntelligence,
+		[]string{CapDetect, CapDiscover, CapExtractDependencies, CapGenerateSBOM}, []string{"Java", "Kotlin", "Scala"}, "gradle.lockfile dependency inventory and SBOM generation."))
+	add(packageManager("nuget", "NuGet", "NuGet", "P0", "implemented", LevelIntelligence,
+		[]string{CapDetect, CapDiscover, CapExtractDependencies, CapGenerateSBOM}, []string{"C#"}, "packages.lock.json dependency inventory and SBOM generation."))
 	add(packageManager("cargo", "Cargo", "crates.io", "P0", "implemented", LevelIntelligence,
 		[]string{CapDetect, CapDiscover, CapExtractDependencies, CapGenerateSBOM},
 		[]string{"Rust"}, "Cargo.lock inventory and SBOM generation."))
-	add(packageManager("bundler", "RubyGems / Bundler", "RubyGems", "P1", "discovery_only", LevelDiscovery,
-		[]string{CapDetect, CapDiscover}, []string{"Ruby"}, "Detected through Gemfile, Gemfile.lock, and gemspecs."))
-	add(packageManager("composer", "Composer", "Packagist", "P1", "discovery_only", LevelDiscovery,
-		[]string{CapDetect, CapDiscover}, []string{"PHP"}, "Detected through composer.json and composer.lock."))
+	add(packageManager("bundler", "RubyGems / Bundler", "RubyGems", "P1", "implemented", LevelIntelligence,
+		[]string{CapDetect, CapDiscover, CapExtractDependencies, CapGenerateSBOM}, []string{"Ruby"}, "Gemfile.lock dependency inventory and SBOM generation."))
+	add(packageManager("composer", "Composer", "Packagist", "P1", "implemented", LevelIntelligence,
+		[]string{CapDetect, CapDiscover, CapExtractDependencies, CapGenerateSBOM}, []string{"PHP"}, "composer.lock dependency inventory and SBOM generation."))
 	add(packageManager("conan", "Conan", "Conan", "P1", "discovery_only", LevelDiscovery,
 		[]string{CapDetect, CapDiscover}, []string{"C", "C++"}, "Detected through conanfile.txt, conanfile.py, and conan.lock."))
 	add(packageManager("vcpkg", "vcpkg", "vcpkg", "P1", "discovery_only", LevelDiscovery,
 		[]string{CapDetect, CapDiscover}, []string{"C", "C++"}, "Detected through vcpkg.json."))
-	add(packageManager("swiftpm", "Swift Package Manager", "SwiftPM", "P1", "discovery_only", LevelDiscovery,
-		[]string{CapDetect, CapDiscover}, []string{"Swift"}, "Detected through Package.swift."))
+	add(packageManager("swiftpm", "Swift Package Manager", "SwiftURL", "P1", "implemented", LevelIntelligence,
+		[]string{CapDetect, CapDiscover, CapExtractDependencies, CapGenerateSBOM}, []string{"Swift"}, "Package.resolved dependency inventory and SBOM generation."))
 	add(packageManager("cocoapods", "CocoaPods", "CocoaPods", "P1", "discovery_only", LevelDiscovery,
 		[]string{CapDetect, CapDiscover}, []string{"Swift", "Objective-C"}, "Detected through Podfile and Podfile.lock."))
-	add(packageManager("pub", "Dart Pub", "Pub", "P1", "discovery_only", LevelDiscovery,
-		[]string{CapDetect, CapDiscover}, []string{"Dart"}, "Detected through pubspec.yaml and pubspec.lock."))
-	add(packageManager("hex", "Elixir Mix / Hex", "Hex", "P1", "discovery_only", LevelDiscovery,
-		[]string{CapDetect, CapDiscover}, []string{"Elixir"}, "Detected through mix.exs and mix.lock."))
+	add(packageManager("pub", "Dart Pub", "Pub", "P1", "implemented", LevelIntelligence,
+		[]string{CapDetect, CapDiscover, CapExtractDependencies, CapGenerateSBOM}, []string{"Dart"}, "pubspec.lock dependency inventory and SBOM generation."))
+	add(packageManager("hex", "Elixir Mix / Hex", "Hex", "P1", "implemented", LevelIntelligence,
+		[]string{CapDetect, CapDiscover, CapExtractDependencies, CapGenerateSBOM}, []string{"Elixir"}, "mix.lock dependency inventory and SBOM generation."))
 	add(packageManager("sbt", "sbt", "Maven", "P1", "discovery_only", LevelDiscovery,
 		[]string{CapDetect, CapDiscover}, []string{"Scala"}, "Detected through build.sbt."))
 	add(packageManager("container", "Container images", "OCI", "P2", "discovery_only", LevelDiscovery,
@@ -234,8 +234,8 @@ func DefaultRegistry() Registry {
 	})
 	add(Adapter{
 		ID: "scanner-osv", Name: "OSV-Scanner", Kind: KindSecurityScanner,
-		Priority: "P0", Status: "planned", SupportLevel: LevelPlanned,
-		Capabilities: []string{}, Description: "Multi-ecosystem offline advisory matching planned.",
+		Priority: "P0", Status: "implemented", SupportLevel: LevelIntelligence,
+		Capabilities: []string{CapDetect, CapDiscover}, Description: "Offline multi-ecosystem advisory matching in a hardened no-network runner container using a synced local OSV database.",
 	})
 
 	return r

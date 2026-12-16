@@ -106,11 +106,33 @@ func (s *Store) UpsertAdvisory(ctx context.Context, id, title, summary, severity
 		VALUES ($1, 'fixture', $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7)
 		ON CONFLICT (id) DO UPDATE
 		SET summary = EXCLUDED.summary,
-			details = EXCLUDED.details,
-			aliases = EXCLUDED.aliases,
-			severity = EXCLUDED.severity,
-			affected = EXCLUDED.affected,
-			raw_digest = EXCLUDED.raw_digest
+			details = CASE
+				WHEN advisories.source = 'osv' AND COALESCE(advisories.details, '') <> ''
+				THEN advisories.details
+				ELSE EXCLUDED.details
+			END,
+			aliases = CASE
+				WHEN advisories.source = 'osv' AND jsonb_array_length(advisories.aliases) > 0
+				THEN advisories.aliases
+				ELSE EXCLUDED.aliases
+			END,
+			severity = CASE
+				WHEN advisories.source = 'osv' AND jsonb_array_length(advisories.severity) > 0
+				THEN advisories.severity
+				ELSE EXCLUDED.severity
+			END,
+			affected = CASE
+				WHEN advisories.source = 'osv' AND jsonb_typeof(advisories.affected) = 'array'
+					AND jsonb_array_length(advisories.affected) > 0
+					AND jsonb_typeof(advisories.affected->0) = 'object'
+				THEN advisories.affected
+				ELSE EXCLUDED.affected
+			END,
+			raw_digest = CASE
+				WHEN advisories.source = 'osv' AND COALESCE(advisories.raw_digest, '') <> ''
+				THEN advisories.raw_digest
+				ELSE EXCLUDED.raw_digest
+			END
 	`, id, title, summary, string(aliasJSON), string(severityJSON), string(affectedJSON), fixed)
 	if err != nil {
 		return fmt.Errorf("upsert advisory: %w", err)

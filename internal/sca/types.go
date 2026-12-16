@@ -38,6 +38,7 @@ type Advisory struct {
 
 // AdvisoryMatch is one affected package/advisory pair.
 type AdvisoryMatch struct {
-	Advisory Advisory `json:"advisory"`
-	Package  Package  `json:"package"`
+	Advisory       Advisory `json:"advisory"`
+	Package        Package  `json:"package"`
+	MatcherVersion string   `json:"-"`
 }

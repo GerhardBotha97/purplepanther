@@ -115,6 +115,11 @@ func (c *Client) ScanSyft(ctx context.Context, workspaceRoot string) (scanapi.Re
 	return c.Scan(ctx, scanapi.Spec{Scanner: scanapi.ScannerSyft}, workspaceRoot)
 }
 
+// ScanOSV runs an offline OSV-Scanner source scan on the runner.
+func (c *Client) ScanOSV(ctx context.Context, workspaceRoot string) (scanapi.Result, error) {
+	return c.Scan(ctx, scanapi.Spec{Scanner: scanapi.ScannerOSV}, workspaceRoot)
+}
+
 func writeWorkspacePart(writer *multipart.Writer, field, root string) error {
 	part, err := writer.CreateFormFile(field, field+".tar.gz")
 	if err != nil {

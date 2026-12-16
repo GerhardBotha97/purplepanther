@@ -10,7 +10,7 @@
 | `runner` (`verify`) | Owns Docker socket; runs baseline/candidate verification containers |
 | `scanner-runner` (`scan`) | Owns Docker socket; runs Betterleaks/Syft in ephemeral, no-network containers (same binary, `RUNNER_ROLE=scan`) |
 | `postgres` | application data, job queue, findings, advisory data, bounded SBOMs |
-| deterministic scanners | Betterleaks and Syft containers; OSV-Scanner can be added as a scanner id without changing the internal API |
+| deterministic scanners | Betterleaks, Syft, and offline OSV-Scanner containers; worker `osv.sync` maintains advisory generations and the read-only OSV database volume |
 | AI SAST analyzer | read-only source context plus an operator-authorized model endpoint |
 
 ## Trust boundaries

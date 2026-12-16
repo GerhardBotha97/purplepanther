@@ -63,8 +63,8 @@ All scan endpoints accept multipart form data with:
   paths, traversal, links, special files, oversized archives, and excess file
   counts are rejected.
 
-`POST /v1/scan` takes the scanner id from the spec (`betterleaks`, `syft`);
-the convenience endpoints set/verify the expected scanner id.
+`POST /v1/scan` takes the scanner id from the spec (`betterleaks`, `syft`,
+`osv-scanner`); the convenience endpoints set/verify the expected scanner id.
 
 Response fields:
 
@@ -78,9 +78,53 @@ and fingerprint HMAC support. Raw secret values are never returned or logged.
 Scanner output and stderr are bounded byte caps; output overflow is reported as
 an error outcome rather than truncated JSON.
 
-Adding a future scanner (for example `osv-scanner`) only requires registering a
-scanner executor on the runner with its container arguments and parser. The
-wire protocol and worker client do not change.
+Adding a new scanner only requires registering a scanner executor on the runner
+with its container arguments and parser. The wire protocol and worker client
+do not change.
+
+### OSV-Scanner executor and offline OSV database
+
+`osv-scanner` is registered as a first-class scanner executor (`v2.7.1` pinned
+by digest in `scanner-osv`):
+
+- The runner validates that a configured Docker volume exists, mounts it
+  read-only at `/osv-db`, and sets
+  `OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY=/osv-db`.
+- The scanner container runs `osv-scanner scan source --offline --recursive
+  --format json --allow-no-lockfiles /workspace` with the standard no-network,
+  read-only rootfs, non-root, cap-drop, PID/memory/CPU hardening.
+- Output is normalized into `scanner.Finding` values (`engine: osv-scanner`)
+  with advisory ID, aliases, CVSS/database severity, affected package context,
+  fixed version from OSV ranges, and workspace-relative source paths. Missing
+  databases or extraction errors become explicit coverage limitations
+  (`incomplete`) instead of silent clean results.
+- The worker maps normalized OSV-Scanner findings into the existing SCA advisory
+  match/finding path, deduplicates against the synced/fixture matcher, enriches
+  fixed versions, and records `scan_runs.coverage.scanners.osv` metadata.
+- `PURPLEPANTHER_OSV_SCANNER_MODE=local|runner|disabled` selects local binary
+  execution (development), runner execution (production), or disabled (default).
+
+The offline database is populated by the worker's scheduled `osv.sync` job
+(network egress stays in the control plane/worker):
+
+- Per-ecosystem archives are fetched from
+  `PURPLEPANTHER_OSV_DB_URL/<Ecosystem>/all.zip` into the configured
+  `PURPLEPANTHER_OSV_DB_DIR` using the OSV-Scanner layout
+  `osv-scalibr/<Ecosystem>/all.zip`.
+- Downloads use conditional `ETag`/`Last-Modified` revalidation, bounded size,
+  temp-file writes, and atomic rename, so failed/truncated downloads never
+  corrupt an existing database.
+- `PURPLEPANTHER_OSV_DB_ECOSYSTEMS` can list ecosystems explicitly; otherwise
+  the sync derives ecosystems from the package inventory. Sync stats
+  (`downloaded`, `not_modified`, errors) are stored on `advisory_sync_runs`.
+- Compose mounts the shared `osvdb` volume into the worker and passes its
+  Docker volume name to `scanner-runner`; the volume is mounted read-only into
+  each OSV-Scanner container. `GET /readyz` validates the configured OSV volume
+  exists when set.
+- Broader worker inventory parsers cover `pom.xml` (Maven),
+  `gradle.lockfile`, `Package.resolved` (SwiftURL), `pubspec.lock` (Pub), and
+  `mix.lock` (Hex/Elixir) in addition to npm, PyPI, Go, Cargo, Pipenv, Poetry,
+  Yarn, NuGet, Bundler, and Composer.
 
 ## Scanner container hardening
 
@@ -95,6 +139,7 @@ Every scanner container is launched with:
   mounted **read-only**; volumes are populated before start via a short-lived
   helper container and removed after cleanup (no host bind paths, which also
   works when the runner itself runs in Compose)
+- optional OSV offline database mounted **read-only** at `/osv-db`
 - no Docker socket, no credentials, and no host paths
 - digest validation when `PURPLEPANTHER_RUNNER_REQUIRE_DIGEST=true`
 - per-scanner timeout and output byte cap
@@ -146,8 +191,10 @@ Dockerfile targets:
   on a digest-pinned distroless runtime
 - `scanner-syft`: digest-pinned Syft `v1.57.2` official image (override with
   `SYFT_IMAGE`, preferably `tag@sha256:...`)
+- `scanner-osv`: digest-pinned OSV-Scanner `v2.7.1` official image (override
+  with `OSV_IMAGE`, preferably `tag@sha256:...`)
 - `worker`: production worker without Docker CLI or scanner binaries
-- `worker-dev`: local fallback with Betterleaks and Syft binaries
+- `worker-dev`: local fallback with Betterleaks, Syft, and OSV-Scanner binaries
 - All Dockerfile base images and GitHub Actions in workflows are pinned by
   digest/commit SHA. `scripts/check-third-party-notices.sh` verifies pins and
   `THIRD_PARTY_NOTICES.md` coverage.
@@ -160,12 +207,26 @@ Compose runs:
   concurrency, scanner image envs, timeout/output caps.
 - `worker`: defaults to `PURPLEPANTHER_SECRETS_MODE=runner` and
   `PURPLEPANTHER_SYFT_MODE=runner` in Compose, pointing at `runner` and
-  `scanner-runner`.
+  `scanner-runner`; mounts the shared `osvdb` volume at
+  `/var/lib/purplepanther/osv-db` and defaults `PURPLEPANTHER_OSV_SCANNER_MODE`
+  to `disabled` until explicitly rolled out.
 
-`make up` builds the local scanner images before Compose starts. For local
-development without runner services, build the `worker-dev` target or run the
-worker binary with local binaries and `PURPLEPANTHER_SECRETS_MODE=local`,
-`PURPLEPANTHER_SYFT_MODE=local`.
+`make up` builds the local `scanner-betterleaks`, `scanner-syft`, and
+`scanner-osv` images before Compose starts. To enable OSV-Scanner in Compose:
+
+```sh
+PURPLEPANTHER_OSV_SCANNER_MODE=runner \
+PURPLEPANTHER_OSV_DB_ECOSYSTEMS=PyPI,Go,crates.io,Maven,NuGet,RubyGems,Packagist,npm \
+make up
+# Trigger/wait for an osv.sync job (runs at worker start and every 6h), or seed
+# the osvdb volume manually for air-gapped deployments.
+```
+
+For local development without runner services, build the `worker-dev` target or
+run the worker binary with local binaries and `PURPLEPANTHER_SECRETS_MODE=local`,
+`PURPLEPANTHER_SYFT_MODE=local`,
+`PURPLEPANTHER_OSV_SCANNER_MODE=local`, and a populated
+`PURPLEPANTHER_OSV_DB_DIR`.
 
 `compose.prod.yaml` is the production override. It requires explicit
 digest-pinned verification/scanner images and tokens, enforces
@@ -185,10 +246,11 @@ docker compose -f compose.yaml -f compose.prod.yaml up -d
 ```
 
 Release workflow `release-images` builds `server`, `worker`, `runner`,
-`scanner-betterleaks`, and `scanner-syft`, requires SBOM generation for pushed
-releases, validates and publishes per-image digests plus a checksummed
-`image-digests.txt` release manifest, supports cosign signing/verification of
-image digests and the manifest, and uploads local image/digest artifacts.
+`scanner-betterleaks`, `scanner-syft`, and `scanner-osv`, requires SBOM
+generation for pushed releases, validates and publishes per-image digests plus
+a checksummed `image-digests.txt` release manifest, supports cosign
+signing/verification of image digests and the manifest, and uploads local
+image/digest artifacts.
 
 ## Worker configuration
 
@@ -210,6 +272,16 @@ image digests and the manifest, and uploads local image/digest artifacts.
 | `PURPLEPANTHER_RUNNER_SCAN_TIMEOUT` | duration | Default per-scanner timeout (default 2m) |
 | `PURPLEPANTHER_RUNNER_BETTERLEAKS_TIMEOUT` / `_SYFT_TIMEOUT` | duration | Per-scanner overrides |
 | `PURPLEPANTHER_RUNNER_SCAN_MAX_OUTPUT_BYTES` | int | Scanner stdout cap (default 32 MiB) |
+| `PURPLEPANTHER_OSV_SCANNER_MODE` | `disabled`, `local`, `runner` | OSV-Scanner execution mode (default `disabled`) |
+| `PURPLEPANTHER_OSV_SCANNER_BINARY` | path | Local OSV-Scanner binary (default `osv-scanner`) |
+| `PURPLEPANTHER_OSV_SCANNER_TIMEOUT` | duration | Local OSV-Scanner timeout (default 2m) |
+| `PURPLEPANTHER_OSV_DB_DIR` | path | Worker directory for `osv-scalibr/<Ecosystem>/all.zip` |
+| `PURPLEPANTHER_OSV_DB_URL` | URL | OSV archive base URL (default Google OSV GCS) |
+| `PURPLEPANTHER_OSV_DB_ECOSYSTEMS` | CSV | Explicit ecosystems to sync (otherwise derived from inventory) |
+| `PURPLEPANTHER_OSV_DB_TIMEOUT` | duration | Offline DB sync HTTP timeout (default 10m) |
+| `PURPLEPANTHER_RUNNER_IMAGE_OSV` | image ref | OSV-Scanner container image |
+| `PURPLEPANTHER_RUNNER_OSV_DB_VOLUME` | Docker volume | Read-only offline DB volume name mounted into OSV scanner containers |
+| `PURPLEPANTHER_RUNNER_OSV_TIMEOUT` | duration | Per-scan OSV-Scanner runner timeout (default 2m) |
 
 In runner mode the worker tars the workspace, sends it to the scanner runner,
 and maps the response into the existing `scanner.Result` / Syft merge path.
@@ -227,12 +299,19 @@ scan is reported as incomplete instead of silently clean.
   with runner normalization on the same fixture and verifies authenticated
   spec/config/HMAC forwarding and outage errors.
 - `go test ./internal/worker` covers local vs runner Syft merge parity,
-  disabled mode, outage, and timeout/incomplete coverage reporting.
+  disabled mode, outage, timeout/incomplete coverage reporting, OSV-Scanner
+  local/runner execution, advisory-match merge/fixed-version enrichment, and
+  offline DB sync stats.
+- `go test ./internal/sca` covers OSV range/fixed-version normalization,
+  OSV-Scanner JSON parsing/severity/source-path normalization, OSV archive sync
+  with conditional requests/atomic updates/size caps, and the broadened Maven,
+  Gradle, Swift, Dart Pub, and Elixir Hex parsers.
 - `./scripts/scanner-runner-integration.sh` starts `scanner-runner` through
   Docker Compose with the real scanner images and runs Betterleaks (filesystem,
-  diff, injected-config), Syft, and concurrent scans against the demo fixture,
-  checking auth/readiness/metrics, redaction, normalization, scanner versions,
-  and read-only/network-none workspace isolation.
+  diff, injected-config), Syft, OSV-Scanner offline (seeded OSV database
+  volume), and concurrent scans against the demo fixture, checking
+  auth/readiness/metrics, redaction, normalization, scanner versions, and
+  read-only/network-none workspace isolation.
 - `./scripts/compose-stack-integration.sh` starts the full Compose stack
   (PostgreSQL, migrations, server, worker, verification runner, scanner-runner,
   proxy), triggers a demo scan through worker → scanner-runner, verifies

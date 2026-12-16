@@ -51,9 +51,15 @@ Ecosystems**.
   - container, Terraform, and GitHub Actions manifests
 - Repository profiles stored per scan run and shown on repository detail.
 - Universal package identity via Package URL (PURL) for normalized inventory.
-- Existing inventory extraction for npm `package-lock.json`, Python
-  `requirements.txt`, Go Modules `go.mod`, and Rust `Cargo.lock`, plus SBOM
+- Inventory extraction for npm (`package-lock.json`, `yarn.lock`), Python
+  (`requirements.txt`, `Pipfile.lock`, `pyproject.toml`), Go Modules (`go.mod`),
+  Rust (`Cargo.lock`), NuGet (`packages.lock.json`), Ruby (`Gemfile.lock`), PHP
+  (`composer.lock`), Maven (`pom.xml`, `gradle.lockfile`), Swift
+  (`Package.resolved`), Dart (`pubspec.lock`), Elixir (`mix.lock`), plus SBOM
   generation.
+- Offline advisory matching via synced OSV querybatch generations and the
+  optional hardened OSV-Scanner runner executor using a read-only local OSV
+  database volume.
 
 ## P0/P1 ecosystem plan
 
@@ -67,10 +73,10 @@ P2 inputs include container images, Terraform providers, and GitHub Actions
 dependencies.
 
 Discovery is implemented for the catalogued package managers. Inventory
-extraction is currently implemented for the four level-2 ecosystems above;
-additional extraction, planning, and remediation adapters are the next build
-steps. The platform does not claim recovery/remediation maturity for an adapter
-until Levels 3–5 are implemented and tested.
+extraction is implemented for the ecosystems listed above; additional
+extraction, planning, and remediation adapters are the next build steps. The
+platform does not claim recovery/remediation maturity for an adapter until
+Levels 3–5 are implemented and tested.
 
 ## Polyglot and monorepo model
 

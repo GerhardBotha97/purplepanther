@@ -72,6 +72,68 @@ func TestNormalizeOSVResultsDeduplicates(t *testing.T) {
 	}
 }
 
+func TestNormalizeOSVResultsExtractsFixedVersionAndMergesBatches(t *testing.T) {
+	queries := []OSVQuery{
+		OSVQueryForPackage("npm", "lodash", "4.17.20"),
+		OSVQueryForPackage("npm", "lodash", "4.17.19"),
+	}
+	advisory := OSVVulnerability{
+		ID:      "GHSA-merge",
+		Summary: "Prototype pollution",
+		Aliases: []string{"CVE-2020-0001"},
+		Severity: []OSVSeverity{
+			{Type: "CVSS_V3", Score: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"},
+		},
+		Affected: []OSVAffected{{
+			Package: OSVPackage{Ecosystem: "npm", Name: "lodash", PURL: "pkg:npm/lodash"},
+			Ranges: []OSVRange{{
+				Type: "SEMVER",
+				Events: []OSVEvent{
+					{Introduced: "0"},
+					{Fixed: "4.17.21"},
+				},
+			}},
+		}},
+		Modified: "2026-01-01T00:00:00Z",
+	}
+	first := NormalizeOSVResults(queries[:1], []OSVResult{{Vulns: []OSVVulnerability{advisory}}})
+	second := NormalizeOSVResults(queries[1:], []OSVResult{{Vulns: []OSVVulnerability{advisory}}})
+	merged := MergeNormalizedOSVAdvisories(first, second)
+	if len(merged) != 1 {
+		t.Fatalf("expected merged advisory, got %d", len(merged))
+	}
+	var affected []map[string]any
+	if err := json.Unmarshal(merged[0].Affected, &affected); err != nil {
+		t.Fatal(err)
+	}
+	if len(affected) != 2 {
+		t.Fatalf("expected both affected contexts, got %s", merged[0].Affected)
+	}
+	for _, item := range affected {
+		if item["fixed_version"] != "4.17.21" {
+			t.Fatalf("fixed_version missing in affected context: %+v", item)
+		}
+	}
+	if OSVSeverityLabel(merged[0].Severity) != "critical" {
+		t.Fatalf("severity = %q, want critical", OSVSeverityLabel(merged[0].Severity))
+	}
+}
+
+func TestOSVEcosystemMappingsBroadened(t *testing.T) {
+	cases := map[string]string{
+		"gradle": "Maven", "dotnet": "NuGet", "swiftpm": "SwiftURL",
+		"dart": "Pub", "elixir": "Hex", "haskell": "Hackage",
+	}
+	for input, want := range cases {
+		if got := OSVEcosystem(input); got != want {
+			t.Errorf("OSVEcosystem(%q) = %q, want %q", input, got, want)
+		}
+	}
+	if got := NormalizeOSVPackageName("PyPI", "PyYAML"); got != "pyyaml" {
+		t.Fatalf("PyPI normalization = %q", got)
+	}
+}
+
 func TestOSVQueryBatchValidatesCount(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"results":[]}`))

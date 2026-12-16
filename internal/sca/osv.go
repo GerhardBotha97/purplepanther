@@ -27,20 +27,41 @@ func OSVEcosystem(ecosystem string) string {
 		return "npm"
 	case "pypi", "pip":
 		return "PyPI"
-	case "go", "gomod", "go modules":
+	case "go", "gomod", "go modules", "golang":
 		return "Go"
 	case "cargo", "crates.io":
 		return "crates.io"
-	case "maven":
+	case "maven", "gradle":
 		return "Maven"
-	case "nuget":
+	case "nuget", "dotnet":
 		return "NuGet"
-	case "rubygems", "bundler":
+	case "rubygems", "bundler", "gem":
 		return "RubyGems"
 	case "packagist", "composer":
 		return "Packagist"
+	case "pub", "dart":
+		return "Pub"
+	case "swifturl", "swiftpm", "swift":
+		return "SwiftURL"
+	case "hex", "elixir":
+		return "Hex"
+	case "hackage", "haskell":
+		return "Hackage"
 	default:
 		return strings.TrimSpace(ecosystem)
+	}
+}
+
+// NormalizeOSVPackageName applies OSV naming normalization for the ecosystem.
+func NormalizeOSVPackageName(ecosystem, name string) string {
+	name = strings.TrimSpace(name)
+	switch OSVEcosystem(ecosystem) {
+	case "PyPI":
+		return normalizePyPI(name)
+	case "Maven":
+		return name
+	default:
+		return name
 	}
 }
 
@@ -48,24 +69,51 @@ func OSVEcosystem(ecosystem string) string {
 func OSVQueryForPackage(ecosystem, name, version string) OSVQuery {
 	var query OSVQuery
 	query.Package.Ecosystem = OSVEcosystem(ecosystem)
-	query.Package.Name = strings.TrimSpace(name)
+	query.Package.Name = NormalizeOSVPackageName(ecosystem, name)
 	query.Version = strings.TrimSpace(version)
 	return query
 }
 
+// OSVPackage is the package identifier embedded in OSV affected entries.
+type OSVPackage struct {
+	Ecosystem string `json:"ecosystem"`
+	Name      string `json:"name"`
+	PURL      string `json:"purl,omitempty"`
+}
+
+// OSVEvent is one range event in an OSV affected entry.
+type OSVEvent struct {
+	Introduced   string `json:"introduced,omitempty"`
+	Fixed        string `json:"fixed,omitempty"`
+	LastAffected string `json:"last_affected,omitempty"`
+	Limit        string `json:"limit,omitempty"`
+}
+
+// OSVRange is one affected range in an OSV affected entry.
+type OSVRange struct {
+	Type   string     `json:"type"`
+	Events []OSVEvent `json:"events"`
+}
+
+// OSVAffected is one affected package entry in an OSV vulnerability.
+type OSVAffected struct {
+	Package  OSVPackage `json:"package"`
+	Ranges   []OSVRange `json:"ranges,omitempty"`
+	Versions []string   `json:"versions,omitempty"`
+}
+
 // OSVVulnerability is the subset of an OSV advisory used by PurplePanther.
 type OSVVulnerability struct {
-	ID       string   `json:"id"`
-	Summary  string   `json:"summary"`
-	Details  string   `json:"details"`
-	Aliases  []string `json:"aliases,omitempty"`
-	Severity []struct {
-		Type  string `json:"type"`
-		Score string `json:"score"`
-	} `json:"severity,omitempty"`
-	Published string `json:"published,omitempty"`
-	Modified  string `json:"modified,omitempty"`
-	Withdrawn string `json:"withdrawn,omitempty"`
+	ID               string         `json:"id"`
+	Summary          string         `json:"summary"`
+	Details          string         `json:"details"`
+	Aliases          []string       `json:"aliases,omitempty"`
+	Severity         []OSVSeverity  `json:"severity,omitempty"`
+	Affected         []OSVAffected  `json:"affected,omitempty"`
+	DatabaseSpecific map[string]any `json:"database_specific,omitempty"`
+	Published        string         `json:"published,omitempty"`
+	Modified         string         `json:"modified,omitempty"`
+	Withdrawn        string         `json:"withdrawn,omitempty"`
 }
 
 // NormalizedOSVAdvisory is a flattened OSV advisory ready for persistence.
@@ -80,9 +128,37 @@ type NormalizedOSVAdvisory struct {
 	RawDigest  string
 }
 
+// FixedVersionForQuery derives a fixed version from an advisory's affected
+// ranges for the queried package context.
+func FixedVersionForQuery(vuln OSVVulnerability, ecosystem, name string) string {
+	targetEcosystem := OSVEcosystem(ecosystem)
+	targetName := NormalizeOSVPackageName(ecosystem, name)
+	for _, affected := range vuln.Affected {
+		if affected.Package.Name == "" {
+			continue
+		}
+		affectedEcosystem := OSVEcosystem(affected.Package.Ecosystem)
+		if affectedEcosystem != "" && affectedEcosystem != targetEcosystem {
+			continue
+		}
+		affectedName := NormalizeOSVPackageName(affected.Package.Ecosystem, affected.Package.Name)
+		if affectedName != targetName {
+			continue
+		}
+		for _, affectedRange := range affected.Ranges {
+			for _, event := range affectedRange.Events {
+				if fixed := strings.TrimSpace(event.Fixed); fixed != "" {
+					return fixed
+				}
+			}
+		}
+	}
+	return ""
+}
+
 // NormalizeOSVResults flattens querybatch results into deduplicated advisory
 // records keyed by OSV id, including the ecosystem/name/version context that
-// produced each hit.
+// produced each hit plus any fixed version carried by OSV ranges.
 func NormalizeOSVResults(queries []OSVQuery, results []OSVResult) []NormalizedOSVAdvisory {
 	seen := map[string]NormalizedOSVAdvisory{}
 	order := []string{}
@@ -105,14 +181,48 @@ func NormalizeOSVResults(queries []OSVQuery, results []OSVResult) []NormalizedOS
 					ModifiedAt: vuln.Modified, RawDigest: vuln.ID + ":" + vuln.Modified,
 				}
 				order = append(order, vuln.ID)
+			} else {
+				// Keep the newest metadata when the same advisory is returned
+				// for multiple packages/ranges.
+				if vuln.Summary != "" {
+					record.Summary = vuln.Summary
+				}
+				if vuln.Details != "" {
+					record.Details = vuln.Details
+				}
+				if len(vuln.Aliases) > 0 {
+					record.Aliases, _ = json.Marshal(vuln.Aliases)
+				}
+				if len(vuln.Severity) > 0 {
+					record.Severity, _ = json.Marshal(vuln.Severity)
+				}
+				if vuln.Modified != "" {
+					record.ModifiedAt = vuln.Modified
+					record.RawDigest = vuln.ID + ":" + vuln.Modified
+				}
 			}
 			var affected []map[string]any
 			_ = json.Unmarshal(record.Affected, &affected)
-			affected = append(affected, map[string]any{
+			entry := map[string]any{
 				"ecosystem": query.Package.Ecosystem,
-				"package":   query.Package.Name,
+				"package":   NormalizeOSVPackageName(query.Package.Ecosystem, query.Package.Name),
 				"version":   query.Version,
-			})
+			}
+			if fixed := FixedVersionForQuery(vuln, query.Package.Ecosystem, query.Package.Name); fixed != "" {
+				entry["fixed_version"] = fixed
+			}
+			key := fmt.Sprintf("%v|%v|%v|%v", entry["ecosystem"], entry["package"], entry["version"], entry["fixed_version"])
+			duplicate := false
+			for _, existing := range affected {
+				existingKey := fmt.Sprintf("%v|%v|%v|%v", existing["ecosystem"], existing["package"], existing["version"], existing["fixed_version"])
+				if existingKey == key {
+					duplicate = true
+					break
+				}
+			}
+			if !duplicate {
+				affected = append(affected, entry)
+			}
 			record.Affected, _ = json.Marshal(affected)
 			seen[vuln.ID] = record
 		}
@@ -120,6 +230,66 @@ func NormalizeOSVResults(queries []OSVQuery, results []OSVResult) []NormalizedOS
 	out := make([]NormalizedOSVAdvisory, 0, len(order))
 	for _, id := range order {
 		out = append(out, seen[id])
+	}
+	return out
+}
+
+// MergeNormalizedOSVAdvisories merges normalized advisories across batches,
+// preserving all affected contexts and keeping the latest advisory metadata.
+func MergeNormalizedOSVAdvisories(existing, incoming []NormalizedOSVAdvisory) []NormalizedOSVAdvisory {
+	if len(existing) == 0 {
+		return append([]NormalizedOSVAdvisory(nil), incoming...)
+	}
+	out := append([]NormalizedOSVAdvisory(nil), existing...)
+	index := make(map[string]int, len(out))
+	for i, record := range out {
+		index[record.ID] = i
+	}
+	for _, record := range incoming {
+		if record.ID == "" {
+			continue
+		}
+		position, ok := index[record.ID]
+		if !ok {
+			index[record.ID] = len(out)
+			out = append(out, record)
+			continue
+		}
+		current := out[position]
+		if record.Summary != "" {
+			current.Summary = record.Summary
+		}
+		if record.Details != "" {
+			current.Details = record.Details
+		}
+		if len(record.Aliases) > 0 {
+			current.Aliases = record.Aliases
+		}
+		if len(record.Severity) > 0 {
+			current.Severity = record.Severity
+		}
+		if record.ModifiedAt != "" {
+			current.ModifiedAt = record.ModifiedAt
+		}
+		if record.RawDigest != "" {
+			current.RawDigest = record.RawDigest
+		}
+		var existingAffected, incomingAffected []map[string]any
+		_ = json.Unmarshal(current.Affected, &existingAffected)
+		_ = json.Unmarshal(record.Affected, &incomingAffected)
+		seen := make(map[string]bool, len(existingAffected))
+		for _, item := range existingAffected {
+			seen[fmt.Sprintf("%v|%v|%v|%v", item["ecosystem"], item["package"], item["version"], item["fixed_version"])] = true
+		}
+		for _, item := range incomingAffected {
+			key := fmt.Sprintf("%v|%v|%v|%v", item["ecosystem"], item["package"], item["version"], item["fixed_version"])
+			if !seen[key] {
+				seen[key] = true
+				existingAffected = append(existingAffected, item)
+			}
+		}
+		current.Affected, _ = json.Marshal(existingAffected)
+		out[position] = current
 	}
 	return out
 }

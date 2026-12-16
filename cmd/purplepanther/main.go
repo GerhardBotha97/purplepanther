@@ -188,9 +188,9 @@ func runWorker(cfg config.Config, log *slog.Logger) error {
 		return err
 	}
 	var scanClient *scanremote.Client
-	if cfg.SecretsMode == "runner" || cfg.SyftMode == "runner" {
+	if cfg.SecretsMode == "runner" || cfg.SyftMode == "runner" || cfg.OSVScannerMode == "runner" {
 		if scannerURL == "" {
-			return errors.New("scanner runner URL is required when PURPLEPANTHER_SECRETS_MODE or PURPLEPANTHER_SYFT_MODE is runner")
+			return errors.New("scanner runner URL is required when secrets, Syft, or OSV-Scanner mode is runner")
 		}
 		if scannerToken == "" {
 			log.Warn("scanner runner URL is configured without a runner token")
@@ -208,17 +208,24 @@ func runWorker(cfg config.Config, log *slog.Logger) error {
 		secretsAdapter = scanremote.NewSecretsAdapter(scanClient)
 	}
 	opts := worker.Options{
-		SecretBox:    box,
-		GitHub:       gh,
-		Secrets:      secretsAdapter,
-		SecretsMode:  cfg.SecretsMode,
-		SyftBinary:   cfg.SyftBinary,
-		SyftMode:     cfg.SyftMode,
-		ScanRunner:   scanClient,
-		WorkspaceDir: cfg.WorkspaceDir,
-		CheckName:    cfg.GitHubCheckName,
-		AICheckName:  cfg.GitHubAICheckName,
-		PublicURL:    cfg.PublicURL,
+		SecretBox:             box,
+		GitHub:                gh,
+		Secrets:               secretsAdapter,
+		SecretsMode:           cfg.SecretsMode,
+		SyftBinary:            cfg.SyftBinary,
+		SyftMode:              cfg.SyftMode,
+		OSVScannerMode:        cfg.OSVScannerMode,
+		OSVScannerBinary:      cfg.OSVScannerBinary,
+		OSVScannerTimeout:     cfg.OSVScannerTimeout,
+		OSVDatabaseDir:        cfg.OSVDatabaseDir,
+		OSVDatabaseURL:        cfg.OSVDatabaseURL,
+		OSVDatabaseEcosystems: cfg.OSVDatabaseEcosystems,
+		OSVDatabaseTimeout:    cfg.OSVDatabaseTimeout,
+		ScanRunner:            scanClient,
+		WorkspaceDir:          cfg.WorkspaceDir,
+		CheckName:             cfg.GitHubCheckName,
+		AICheckName:           cfg.GitHubAICheckName,
+		PublicURL:             cfg.PublicURL,
 		Notifier: notify.New(notify.Config{
 			WebhookURL: cfg.NotifyWebhookURL,
 			SlackURL:   cfg.NotifySlackURL,
@@ -233,6 +240,7 @@ func runWorker(cfg config.Config, log *slog.Logger) error {
 	log.Info("worker scanner modes configured",
 		"secrets_mode", cfg.SecretsMode,
 		"syft_mode", cfg.SyftMode,
+		"osv_scanner_mode", cfg.OSVScannerMode,
 		"scanner_runner_configured", scanClient != nil,
 	)
 	if cfg.RunnerURL != "" {
@@ -283,11 +291,14 @@ func runRunner(cfg config.Config, log *slog.Logger) error {
 		ScannerImages: map[string]string{
 			scanapi.ScannerBetterleaks: cfg.RunnerScannerImageBetterleaks,
 			scanapi.ScannerSyft:        cfg.RunnerScannerImageSyft,
+			scanapi.ScannerOSV:         cfg.RunnerScannerImageOSV,
 		},
 		ScannerTimeouts: map[string]time.Duration{
 			scanapi.ScannerBetterleaks: cfg.RunnerBetterleaksTimeout,
 			scanapi.ScannerSyft:        cfg.RunnerSyftTimeout,
+			scanapi.ScannerOSV:         cfg.RunnerOSVTimeout,
 		},
+		ScannerOSVDBVolume: cfg.RunnerOSVDBVolume,
 		ScanConcurrency:    cfg.RunnerScanConcurrency,
 		ScanTimeout:        cfg.RunnerScanTimeout,
 		MaxScanOutputBytes: cfg.RunnerScanMaxOutputBytes,

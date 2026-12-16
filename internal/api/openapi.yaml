@@ -774,7 +774,7 @@ paths:
                         error: { type: string }
                         coverage:
                           type: object
-                          description: Scanner metadata persisted by the worker, including scanners.{secrets,syft}.{mode,outcome,scanner_version,coverage_status,duration_ms,limitations}
+                          description: Scanner metadata persisted by the worker, including scanners.{secrets,syft,osv}.{mode,outcome,scanner_version,coverage_status,duration_ms,limitations}
                         started_at: { type: string, format: date-time }
                         finished_at: { type: string, format: date-time }
                         created_at: { type: string, format: date-time }

@@ -72,6 +72,7 @@ type Options struct {
 	// Scanner endpoint configuration.
 	ScannerImages      map[string]string
 	ScannerTimeouts    map[string]time.Duration
+	ScannerOSVDBVolume string
 	ScanConcurrency    int
 	ScanTimeout        time.Duration
 	MaxScanOutputBytes int

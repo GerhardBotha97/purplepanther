@@ -31,6 +31,9 @@ func (c *cappedBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func (c *cappedBuffer) Bytes() []byte  { return c.buf.Bytes() }
+func (c *cappedBuffer) String() string { return c.buf.String() }
+
 // mergeSyftPackages enriches the lockfile inventory with Syft-detected
 // packages. Existing packages gain missing license/PURL metadata; unknown
 // packages are appended once.

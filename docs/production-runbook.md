@@ -60,6 +60,7 @@
   PURPLEPANTHER_RUNNER_TOKEN=... \
   PURPLEPANTHER_RUNNER_IMAGE_BETTERLEAKS=registry/purplepanther-scanner-betterleaks@sha256:... \
   PURPLEPANTHER_RUNNER_IMAGE_SYFT=registry/purplepanther-scanner-syft@sha256:... \
+  PURPLEPANTHER_RUNNER_IMAGE_OSV=registry/purplepanther-scanner-osv@sha256:... \
   PURPLEPANTHER_RUNNER_IMAGE_PYTHON=registry/python@sha256:... \
   PURPLEPANTHER_RUNNER_IMAGE_NODE=registry/node@sha256:... \
   PURPLEPANTHER_RUNNER_IMAGE_GO=registry/go@sha256:... \
@@ -101,6 +102,28 @@
   incomplete outcomes and Syft timeout/error/incomplete outcomes mark coverage
   incomplete. `scan_runs.coverage.scanners` records mode/outcome/version/
   duration/limitations and is exposed by `GET /api/v1/scan-runs`.
+- **OSV-Scanner rollout**: set `PURPLEPANTHER_OSV_SCANNER_MODE=runner` (production
+  Compose defaults this on in `compose.prod.yaml`; set `disabled` to opt out)
+  and provide the digest-pinned `PURPLEPANTHER_RUNNER_IMAGE_OSV`. The worker
+  mounts the shared `osvdb` volume at `/var/lib/purplepanther/osv-db`;
+  `scanner-runner` mounts that volume read-only at `/osv-db` inside hardened
+  OSV-Scanner containers. Network-free scanning requires the local OSV database:
+  populate it via the scheduled `osv.sync` job or seed it for air-gapped
+  deployments.
+  - Set `PURPLEPANTHER_OSV_DB_ECOSYSTEMS` (for example
+    `PyPI,Go,crates.io,Maven,NuGet,RubyGems,Packagist,npm`) to download
+    per-ecosystem `all.zip` archives from `PURPLEPANTHER_OSV_DB_URL` into
+    `osv-scalibr/<Ecosystem>/all.zip`. When empty, the sync derives ecosystems
+    from existing inventory packages on the next `osv.sync` run (startup/every
+    6h). Note the npm archive is large (~220 MB); sync is conditional via
+    ETag/Last-Modified and atomic.
+  - Verify `GET /readyz` on `scanner-runner` succeeds (it also checks the
+    configured OSV DB volume exists when set) and check `advisory_sync_runs`
+    stats for `osv_db` downloads/errors. A missing database produces an
+    explicit incomplete-coverage limitation (`scanners.osv`) rather than a
+    clean result.
+  - `GET /api/v1/scan-runs` exposes `coverage.scanners.osv` alongside
+    `secrets` and `syft` metadata.
 - **TLS/mTLS**: the runner supports TLS 1.2+ with optional client certificate
   verification. Configure server files via
   `PURPLEPANTHER_RUNNER_TLS_CERT_FILE`, `PURPLEPANTHER_RUNNER_TLS_KEY_FILE`,
@@ -147,9 +170,10 @@ webhook for the incident channel (and any scan-event channels) before go-live.
   pins match `THIRD_PARTY_NOTICES.md`, workflow actions are pinned by commit
   SHA, and `compose.prod.yaml` enforces digest requirements.
 - Build images from the signed/tagged commit through the release workflow:
-  SBOM generation is required when pushing, every image digest is validated and
-  uploaded, the release manifest (`image-digests.txt` + sha256sum) is published,
-  and cosign signing/verification can cover both image digests and the manifest.
+  SBOM generation is required when pushing, every image digest (including
+  scanner-osv) is validated and uploaded, the release manifest
+  (`image-digests.txt` + sha256sum) is published, and cosign signing/verification
+  can cover both image digests and the manifest.
 - Confirm no development auth or example passwords are enabled, TLS terminates
   at the proxy (and preferably mTLS/private networking on runner links), only
   the proxy port is published, runners use dedicated/rootless Docker daemons,

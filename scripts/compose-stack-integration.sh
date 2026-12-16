@@ -14,6 +14,8 @@ port="${PURPLEPANTHER_STACK_TEST_PORT:-18080}"
 token="${PURPLEPANTHER_STACK_TEST_TOKEN:-stack-integration-token}"
 betterleaks_image="${PURPLEPANTHER_RUNNER_IMAGE_BETTERLEAKS:-purplepanther-scanner-betterleaks:local}"
 syft_image="${PURPLEPANTHER_RUNNER_IMAGE_SYFT:-purplepanther-scanner-syft:local}"
+osv_image="${PURPLEPANTHER_RUNNER_IMAGE_OSV:-purplepanther-scanner-osv:v2.7.1-local}"
+osv_volume="${PURPLEPANTHER_OSV_DB_VOLUME:-pp-stack-it-osvdb-$$}"
 project="purplepanther-stack-it-$$"
 
 export PURPLEPANTHER_HTTP_PORT="$port"
@@ -24,10 +26,13 @@ export PURPLEPANTHER_ALLOWED_IP="127.0.0.1"
 export PURPLEPANTHER_RUNNER_TOKEN="$token"
 export PURPLEPANTHER_SECRETS_MODE="runner"
 export PURPLEPANTHER_SYFT_MODE="runner"
+export PURPLEPANTHER_OSV_SCANNER_MODE="runner"
 export PURPLEPANTHER_RUNNER_URL="http://runner:8090"
 export PURPLEPANTHER_SCANNER_RUNNER_URL="http://scanner-runner:8090"
 export PURPLEPANTHER_RUNNER_IMAGE_BETTERLEAKS="$betterleaks_image"
 export PURPLEPANTHER_RUNNER_IMAGE_SYFT="$syft_image"
+export PURPLEPANTHER_RUNNER_IMAGE_OSV="$osv_image"
+export PURPLEPANTHER_OSV_DB_VOLUME="$osv_volume"
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/purplepanther-stack-it.XXXXXX")"
 : > "$work/empty.env"
@@ -39,6 +44,7 @@ psql_query() {
 }
 cleanup() {
   compose down -v --remove-orphans >/dev/null 2>&1 || true
+  docker volume rm -f "$osv_volume" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -46,9 +52,46 @@ trap cleanup EXIT
 echo "Building scanner images..."
 docker build --target scanner-betterleaks -t "$betterleaks_image" .
 docker build --target scanner-syft -t "$syft_image" .
+docker build --target scanner-osv -t "$osv_image" .
 
+echo "Preparing offline OSV database fixture..."
+mkdir -p "$work/osvdb/osv-scalibr/npm"
+python3 - "$work/osvdb/osv-scalibr/npm/all.zip" <<'PY'
+import json
+import os
+import sys
+import zipfile
+
+advisory = {
+    "schema_version": "1.6.0",
+    "id": "GHSA-demo-lodash",
+    "modified": "2026-01-01T00:00:00Z",
+    "published": "2026-01-01T00:00:00Z",
+    "summary": "Prototype pollution in lodash",
+    "details": "Crafted paths can mutate Object.prototype.",
+    "aliases": ["CVE-2021-23337"],
+    "affected": [{
+        "package": {"ecosystem": "npm", "name": "lodash", "purl": "pkg:npm/lodash"},
+        "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "4.17.21"}]}],
+    }],
+    "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],
+    "references": [{"type": "ADVISORY", "url": "https://example.invalid/GHSA-demo-lodash"}],
+}
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as archive:
+    archive.writestr("GHSA-demo-lodash.json", json.dumps(advisory))
+base = os.path.dirname(os.path.dirname(sys.argv[1]))
+for ecosystem in ("PyPI", "Go", "crates.io", "Maven", "NuGet", "RubyGems", "Packagist", "Pub", "SwiftURL", "Hex"):
+    directory = os.path.join(base, ecosystem)
+    os.makedirs(directory, exist_ok=True)
+    with zipfile.ZipFile(os.path.join(directory, "all.zip"), "w"):
+        pass
+PY
 echo "Starting full Compose stack..."
 compose up -d --build
+docker volume inspect "$osv_volume" >/dev/null
+docker create --name "pp-stack-osv-seed-$$" --mount "type=volume,source=${osv_volume},target=/db" --entrypoint /bin/true "$osv_image" >/dev/null
+docker cp "$work/osvdb/." "pp-stack-osv-seed-$$:/db"
+docker rm -f "pp-stack-osv-seed-$$" >/dev/null
 
 ready=0
 for _ in $(seq 1 90); do
@@ -131,6 +174,13 @@ if syft.get("outcome") != "complete":
     raise SystemExit(f"unexpected syft outcome in coverage: {syft}")
 if not syft.get("scanner_version"):
     raise SystemExit(f"missing syft scanner version: {syft}")
+osv = scanners.get("osv") or {}
+if osv.get("mode") != "runner":
+    raise SystemExit(f"OSV-Scanner did not run through runner mode: {osv}")
+if osv.get("outcome") != "complete":
+    raise SystemExit(f"unexpected OSV-Scanner outcome in coverage: {osv}")
+if "2.7.1" not in str(osv.get("scanner_version", "")):
+    raise SystemExit(f"missing OSV-Scanner version: {osv}")
 if int(findings) < 1:
     raise SystemExit(f"expected at least one betterleaks finding, got {findings}")
 if int(sboms) < 2:
@@ -140,6 +190,7 @@ if int(packages) < 6:
 print("demo scan passed:",
       f"secrets={secrets.get('scanner_version')}",
       f"syft={syft.get('scanner_version')}",
+      f"osv={osv.get('scanner_version')}",
       f"findings={findings} sboms={sboms} packages={packages}")
 PY
 

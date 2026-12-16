@@ -11,10 +11,13 @@ the list against the final image SBOMs before distribution.
 | --- | --- | --- | --- |
 | Betterleaks | `github.com/betterleaks/betterleaks/v2@v2.0.2` | MIT | <https://github.com/betterleaks/betterleaks> |
 | Syft | `anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a` | Apache-2.0 | <https://github.com/anchore/syft> |
+| OSV-Scanner | `ghcr.io/google/osv-scanner:v2.7.1@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde` | Apache-2.0 | <https://github.com/google/osv-scanner> |
 
 Betterleaks runs in detection-only mode with validation, analysis, provider
 network access, and unbounded output disabled. Syft emits SBOM JSON inside a
-no-network container.
+no-network container. OSV-Scanner runs in `--offline` mode against a
+read-only local OSV database volume; scanner containers have no network access
+and feed downloads remain in the worker/control-plane sync job.
 
 ## Base and runtime images
 

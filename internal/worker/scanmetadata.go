@@ -51,9 +51,16 @@ func (w *worker) recordSupplyScanCoverage(coverage map[string]any, supply supply
 			CoverageStatus: "incomplete",
 			Limitations:    []string{"Supply-chain analysis failed"},
 		})
+		addScannerCoverage(coverage, "osv", scanExecutionMetadata{
+			Mode:           w.osvScannerMode(),
+			Outcome:        "error",
+			CoverageStatus: "incomplete",
+			Limitations:    []string{"Supply-chain analysis failed"},
+		})
 		return
 	}
 	addScannerCoverage(coverage, "syft", supply.SyftMetadata)
+	addScannerCoverage(coverage, "osv", supply.OSVScannerMetadata)
 }
 
 func addScannerCoverage(coverage map[string]any, scannerName string, metadata scanExecutionMetadata) {

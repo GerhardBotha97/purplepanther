@@ -7,10 +7,10 @@ generation, and license policy in one review and findings workflow.
 
 ## v1 architecture
 
-- **Deterministic analysis:** Betterleaks for secrets, built-in inventory
-  parsers with a fixture advisory snapshot for SCA, internally generated
-  CycloneDX/SPDX SBOMs, and PurplePanther license policy. These features work
-  without LLM credentials.
+- **Deterministic analysis:** Betterleaks for secrets, multi-ecosystem
+  inventory parsers with synced OSV advisories, optional offline OSV-Scanner
+  runner execution, internally generated CycloneDX/SPDX SBOMs, and
+  PurplePanther license policy. These features work without LLM credentials.
 - **AI SAST:** an operator-authorized model analyzes the pull request diff and
   repository context through read-only tools. Findings are evidence-backed,
   confidence-scored, verified, and advisory by default. OpenAI-compatible
@@ -80,8 +80,8 @@ cp .env.example .env
 make up
 ```
 
-`make up` builds the local `scanner-betterleaks` and `scanner-syft` images
-before `docker compose up --build`. Compose runs separate verification
+`make up` builds the local `scanner-betterleaks`, `scanner-syft`, and
+`scanner-osv` images before `docker compose up --build`. Compose runs separate verification
 (`runner`) and scanner (`scanner-runner`) services and the worker defaults to
 runner modes. For backend-only local development, build the `worker-dev` image
 or use the local binaries with `PURPLEPANTHER_SECRETS_MODE=local` and

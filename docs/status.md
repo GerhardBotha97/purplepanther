@@ -87,13 +87,27 @@ working slice and the remaining gaps; it is not a production-readiness claim.
   `scripts/check-third-party-notices.sh` guard pins/notices. Release workflow
   validates digests, requires SBOM for pushes, publishes a checksummed digest
   manifest, and supports cosign signing/verification.
+- **OSV-Scanner executor and broader OSV generation/ecosystem coverage**:
+  `osv-scanner` is registered as a first-class hardened scanner executor
+  (`scanner-osv` pinned to OSV-Scanner `v2.7.1` by digest). It runs
+  `--offline` against a read-only Docker-managed OSV database volume with no
+  network access; normalized findings include advisory ID/aliases/severity,
+  package context, fixed version from OSV ranges, and workspace-relative paths.
+  The worker `osv.sync` job downloads per-ecosystem OSV `all.zip` databases
+  atomically with ETag/Last-Modified revalidation and bounded size into
+  `osv-scalibr/<Ecosystem>/all.zip`, and merges OSV-Scanner matches with the
+  advisory/fixture matcher while deduplicating and enriching fixed versions.
+  Inventory parsers were broadened with Maven `pom.xml`, `gradle.lockfile`,
+  Swift `Package.resolved`, Dart `pubspec.lock`, and Elixir `mix.lock`.
+  OSV-Scanner metadata is persisted as `scan_runs.coverage.scanners.osv`.
 - **Scanner observability metadata and integration coverage**: worker persists
-  `scan_runs.coverage.scanners.{secrets,syft}` (mode, outcome, version,
+  `scan_runs.coverage.scanners.{secrets,syft,osv}` (mode, outcome, version,
   duration, limitations), surfaced via `GET /api/v1/scan-runs`. Integration
   scripts exercise real Betterleaks filesystem/diff/config scans, Syft,
-  concurrency, workspace/network isolation, readiness/metrics, full-stack demo
-  scan metadata, and scanner-runner outage retry. Architecture diagrams and
-  process flows are in `docs/architecture-diagrams.md`.
+  OSV-Scanner offline scans against a seeded DB, concurrency, workspace/network
+  isolation, readiness/metrics, full-stack demo scan metadata, and
+  scanner-runner outage retry. Architecture diagrams and process flows are in
+  `docs/architecture-diagrams.md`.
 - Self-hosted **verification runner** flow: worker sends baseline/candidate
   workspaces to the runner, which launches ephemeral non-root, read-only
   toolchain containers for operator-configured tests. Successful verification
@@ -167,8 +181,9 @@ working slice and the remaining gaps; it is not a production-readiness claim.
 
 1. Baseline comparison, new/resolved attribution, and stale-run fencing.
 2. Durable check/comment publication through the outbox with reconciliation.
-3. Complete OSV generation rollout validation and register the reserved
-   `osv-scanner` executor; broaden ecosystem and license coverage.
+3. Complete OSV database rollout validation at production scale (full
+   ecosystem archive sync/monitoring, additional ecosystems, and license
+   metadata enrichment).
 4. OIDC sign-in/session cookies, OIDC group mapping, repository membership
    synchronization, and login rate-limit hardening.
 5. Live-model evaluation run against the versioned corpus, code graph, and
@@ -181,11 +196,14 @@ working slice and the remaining gaps; it is not a production-readiness claim.
 
 - Full repository scans currently scan the current tree; bounded Git history
   secret scanning and scheduled scans are not wired yet.
-- Scanner containers cover Betterleaks `v2.0.2` and Syft `v1.57.2`;
-  OSV-Scanner is reserved as a future scanner id and fits the generic
-  executor/API without wire changes. Compose integration coverage runs real
-  scanner containers via `scripts/scanner-runner-integration.sh`, and the full
-  stack/outage retry via `scripts/compose-stack-integration.sh`.
+- Scanner containers cover Betterleaks `v2.0.2`, Syft `v1.57.2`, and
+  OSV-Scanner `v2.7.1` (offline against a synced OSV database volume).
+  Compose integration coverage runs real scanner containers via
+  `scripts/scanner-runner-integration.sh`, and the full stack/outage retry via
+  `scripts/compose-stack-integration.sh`. OSV-Scanner is disabled by default
+  until `PURPLEPANTHER_OSV_SCANNER_MODE=runner` and the OSV database volume are
+  configured; full npm archives are large and should be monitored in
+  production.
 - Ecosystem discovery covers the P0/P1 package managers and additional inputs,
   but inventory extraction is implemented for npm, requirements.txt, Go Modules,
   and Cargo. Deterministic fixed-version remediation exists for those adapters
@@ -221,9 +239,10 @@ working slice and the remaining gaps; it is not a production-readiness claim.
   `HttpOnly; Secure; SameSite=Lax` browser session cookies, double-submit CSRF
   protection for mutating cookie-authenticated requests, and login rate
   limiting. OIDC/SSO and per-repository browser-user grants remain deferred.
-- SCA uses a small fixture advisory snapshot, not a full OSV generation. Package
-  ecosystems are limited to the implemented parsers; Syft enrichment is wired
-  through the scanner runner (or a local binary in development).
+- SCA combines a small fixture advisory snapshot with synced OSV querybatch
+  advisories and optional offline OSV-Scanner findings; ecosystems beyond the
+  implemented parsers can still be discovered by Syft/OSV-Scanner. Third-party
+  license metadata enrichment for those scanners remains limited.
 - License metadata is mostly declared or fixture-provided; license detection and
   SPDX expression edge cases need broader coverage.
 - Advisory synchronization and withdrawal replay are not implemented yet.

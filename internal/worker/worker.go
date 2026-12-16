@@ -33,23 +33,30 @@ import (
 
 // Options carries the worker's external integrations.
 type Options struct {
-	GitHub            *github.Client
-	Secrets           scanner.Adapter
-	AI                *aisast.Analyzer
-	WorkspaceDir      string
-	CheckName         string
-	AICheckName       string
-	PublicURL         string
-	BetterleaksConfig string
-	DemoRoot          string
-	SecretsMode       string
-	SyftBinary        string
-	SyftMode          string
-	ScanRunner        *scanremote.Client
-	Enforce           bool
-	Notifier          *notify.Notifier
-	SecretBox         *secret.Box
-	Verifier          *verify.Client
+	GitHub                *github.Client
+	Secrets               scanner.Adapter
+	AI                    *aisast.Analyzer
+	WorkspaceDir          string
+	CheckName             string
+	AICheckName           string
+	PublicURL             string
+	BetterleaksConfig     string
+	DemoRoot              string
+	SecretsMode           string
+	SyftBinary            string
+	SyftMode              string
+	OSVScannerMode        string
+	OSVScannerBinary      string
+	OSVScannerTimeout     time.Duration
+	OSVDatabaseDir        string
+	OSVDatabaseURL        string
+	OSVDatabaseEcosystems string
+	OSVDatabaseTimeout    time.Duration
+	ScanRunner            *scanremote.Client
+	Enforce               bool
+	Notifier              *notify.Notifier
+	SecretBox             *secret.Box
+	Verifier              *verify.Client
 }
 
 type worker struct {
@@ -727,14 +734,15 @@ func (w *worker) runRepositoryGraph(ctx context.Context, log *slog.Logger, job *
 }
 
 type supplySummary struct {
-	Dependencies     int
-	Advisories       int
-	LicenseFindings  int
-	SBOMs            int
-	MaxSeverity      string
-	CoverageComplete bool
-	Limitations      int
-	SyftMetadata     scanExecutionMetadata
+	Dependencies       int
+	Advisories         int
+	LicenseFindings    int
+	SBOMs              int
+	MaxSeverity        string
+	CoverageComplete   bool
+	Limitations        int
+	SyftMetadata       scanExecutionMetadata
+	OSVScannerMetadata scanExecutionMetadata
 }
 
 // inventoryCoverageComplete reports whether the dependency parser found
@@ -749,11 +757,28 @@ func (w *worker) runSupplyChain(ctx context.Context, log *slog.Logger, organizat
 		return supplySummary{}, err
 	}
 	inventory, syftMetadata := w.enrichInventoryWithSyftDetailed(ctx, log, inventory, workspace)
+	osvFindings, osvMetadata := w.runOSVScanner(ctx, log, workspace)
+	for _, limitation := range osvMetadata.Limitations {
+		if limitation == "" {
+			continue
+		}
+		duplicate := false
+		for _, existing := range inventory.Limitations {
+			if existing == limitation {
+				duplicate = true
+				break
+			}
+		}
+		if !duplicate {
+			inventory.Limitations = append(inventory.Limitations, limitation)
+		}
+	}
+	inventory, osvMatches := mergeOSVScannerFindings(inventory, osvFindings)
 	advisories, err := w.loadAdvisories(ctx)
 	if err != nil {
 		return supplySummary{}, err
 	}
-	matches := sca.Match(inventory, advisories)
+	matches := mergeAdvisoryMatches(sca.Match(inventory, advisories), osvMatches)
 	licensePolicy := licensepolicy.DefaultPolicy()
 	if settings, settingsErr := w.st.GetRepositorySettings(ctx, repositoryID); settingsErr == nil {
 		licensePolicy.Deny = settings.DeniedLicenses
@@ -814,7 +839,11 @@ func (w *worker) runSupplyChain(ctx context.Context, log *slog.Logger, organizat
 			"version":       match.Package.Version,
 			"source_file":   match.Package.SourceFile,
 		})
-		if err := w.st.InsertAdvisoryMatch(ctx, snapshotID, packageID, match.Advisory.ID, "fixture-v1", evidence); err != nil {
+		matcherVersion := match.MatcherVersion
+		if matcherVersion == "" {
+			matcherVersion = "fixture-v1"
+		}
+		if err := w.st.InsertAdvisoryMatch(ctx, snapshotID, packageID, match.Advisory.ID, matcherVersion, evidence); err != nil {
 			return supplySummary{}, err
 		}
 		_, err := w.st.UpsertFinding(ctx, organizationID, repositoryID, scanRunID, revision, store.FindingRecord{
@@ -902,14 +931,15 @@ func (w *worker) runSupplyChain(ctx context.Context, log *slog.Logger, organizat
 		"sboms", sboms,
 	)
 	return supplySummary{
-		Dependencies:     len(inventory.Packages),
-		Advisories:       len(matches),
-		LicenseFindings:  len(licenseFindings),
-		SBOMs:            sboms,
-		MaxSeverity:      maxSeverity,
-		CoverageComplete: inventoryCoverageComplete(inventory),
-		Limitations:      len(inventory.Limitations),
-		SyftMetadata:     syftMetadata,
+		Dependencies:       len(inventory.Packages),
+		Advisories:         len(matches),
+		LicenseFindings:    len(licenseFindings),
+		SBOMs:              sboms,
+		MaxSeverity:        maxSeverity,
+		CoverageComplete:   inventoryCoverageComplete(inventory),
+		Limitations:        len(inventory.Limitations),
+		SyftMetadata:       syftMetadata,
+		OSVScannerMetadata: osvMetadata,
 	}, nil
 }
 

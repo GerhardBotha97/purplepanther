@@ -38,6 +38,36 @@ const betterleaksFixture = `{
   "scan": {"state": "complete", "bytes_scanned": 2048, "num_findings": 1, "betterleaks_version": "v2.0.0"}
 }`
 
+const osvScannerFixture = `{
+  "results": [
+    {
+      "source": {"path": "/workspace/package-lock.json", "type": "lockfile"},
+      "packages": [
+        {
+          "package": {"name": "lodash", "version": "4.17.20", "ecosystem": "npm", "purl": "pkg:npm/lodash@4.17.20"},
+          "vulnerabilities": [
+            {
+              "id": "GHSA-demo-lodash",
+              "summary": "Prototype pollution in lodash",
+              "details": "Crafted paths can mutate Object.prototype.",
+              "aliases": ["CVE-2021-23337"],
+              "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],
+              "affected": [
+                {
+                  "package": {"ecosystem": "npm", "name": "lodash", "purl": "pkg:npm/lodash"},
+                  "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "4.17.21"}]}]
+                }
+              ]
+            }
+          ],
+          "groups": [{"ids": ["GHSA-demo-lodash"], "aliases": ["CVE-2021-23337"], "max_severity": "9.8"}]
+        }
+      ]
+    }
+  ],
+  "experimental_config": {"licenses": {"summary": false, "allowlist": []}}
+}`
+
 const syftFixture = `{
   "artifacts": [
     {"id":"1","name":"lodash","version":"4.17.20","type":"npm","purl":"pkg:npm/lodash@4.17.20","licenses":[{"value":"MIT"}]},
@@ -89,6 +119,10 @@ case "$1" in
     exit 0
     ;;
   volume)
+    if [ "$2" = "inspect" ] && [ -n "$FAKE_OSV_VOLUME_MISSING" ]; then
+      echo "no such volume" >&2
+      exit 1
+    fi
     if [ "$2" = "ls" ] && [ -n "$FAKE_ORPHAN_VOLUMES" ]; then
       printf '%s\n' "$FAKE_ORPHAN_VOLUMES"
     fi
@@ -689,11 +723,99 @@ func TestScanUploadFieldAliasWorkspaceTarGz(t *testing.T) {
 	}
 }
 
-func TestReservedOSVScannerReturnsNormalizedErrorOutcome(t *testing.T) {
-	runner := New(scanOptions(writeFakeDocker(t)))
+func TestOSVScannerExecutorNormalizationAndMounts(t *testing.T) {
+	docker := writeFakeDocker(t)
+	logPath := setDockerLog(t)
+	outputPath := filepath.Join(t.TempDir(), "osv.json")
+	if err := os.WriteFile(outputPath, []byte(osvScannerFixture), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_SCANNER_OUTPUT_FILE", outputPath)
+	opts := scanOptions(docker)
+	opts.ScannerImages[scanapi.ScannerOSV] = "purplepanther-scanner-osv:v2.7.1"
+	opts.ScannerOSVDBVolume = "pp-osv-db"
+	runner := New(opts)
+	archive := makeWorkspaceArchive(t, tarFile{name: "workspace/package-lock.json", body: "{}"})
+	rec := httptest.NewRecorder()
+	runner.Handler().ServeHTTP(rec, makeScanRequest(t, "/v1/scan", scanapi.Spec{Scanner: scanapi.ScannerOSV}, archive))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var result scanapi.Result
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Scanner != scanapi.ScannerOSV || result.Outcome != scanapi.OutcomeComplete {
+		t.Fatalf("unexpected OSV result: %+v", result)
+	}
+	if result.ScannerVersion != "v2.7.1" || len(result.Findings) != 1 || len(result.Packages) != 1 {
+		t.Fatalf("unexpected OSV normalization: %+v", result)
+	}
+	finding := result.Findings[0]
+	if finding.Engine != "osv-scanner" || finding.RuleID != "GHSA-demo-lodash" || finding.Severity != "critical" || finding.Path != "package-lock.json" {
+		t.Fatalf("unexpected OSV finding: %+v", finding)
+	}
+	if finding.Evidence["fixed_version"] != "4.17.21" || finding.Evidence["ecosystem"] != "npm" || finding.Evidence["name"] != "lodash" {
+		t.Fatalf("unexpected OSV evidence: %+v", finding.Evidence)
+	}
+	if result.Packages[0].Ecosystem != "npm" || result.Packages[0].SourceFile != "package-lock.json" || result.Packages[0].PURL != "pkg:npm/lodash@4.17.20" {
+		t.Fatalf("unexpected OSV package: %+v", result.Packages[0])
+	}
+	dockerLog := readDockerLog(t, logPath)
+	createLine := ""
+	for _, line := range strings.Split(dockerLog, "\n") {
+		if strings.HasPrefix(line, "CMD|create|") && strings.Contains(line, "purplepanther-scanner-osv:v2.7.1") {
+			createLine = line
+		}
+	}
+	if createLine == "" {
+		t.Fatalf("OSV scanner create not recorded: %s", dockerLog)
+	}
+	for _, want := range []string{
+		"|--mount|type=volume,source=pp-osv-db,target=/osv-db,readonly",
+		"|--network|none",
+		"|--read-only",
+		"|--cap-drop|ALL",
+		"|-e|OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY",
+		"|scan|source|--offline|--recursive|--format|json|--allow-no-lockfiles|/workspace",
+	} {
+		if !strings.Contains(createLine, want) {
+			t.Errorf("OSV create args missing %q: %s", want, createLine)
+		}
+	}
+	if !strings.Contains(dockerLog, "CMD|volume|inspect|pp-osv-db") {
+		t.Fatalf("OSV database volume was not validated: %s", dockerLog)
+	}
+}
+
+func TestOSVScannerNoSourcesIsIncomplete(t *testing.T) {
+	docker := writeFakeDocker(t)
+	_ = setDockerLog(t)
+	t.Setenv("FAKE_SCANNER_OUTPUT", `{"results":[],"experimental_config":{"licenses":{"summary":false,"allowlist":[]}}}`)
+	t.Setenv("FAKE_SCANNER_STDERR", "No package sources found\n")
+	opts := scanOptions(docker)
+	opts.ScannerImages[scanapi.ScannerOSV] = "purplepanther-scanner-osv:v2.7.1"
+	opts.ScannerOSVDBVolume = "pp-osv-db"
+	runner := New(opts)
+	archive := makeWorkspaceArchive(t, tarFile{name: "workspace/README.md", body: "no lockfiles"})
+	rec := httptest.NewRecorder()
+	runner.Handler().ServeHTTP(rec, makeScanRequest(t, "/v1/scan", scanapi.Spec{Scanner: scanapi.ScannerOSV}, archive))
+	var result scanapi.Result
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Outcome != scanapi.OutcomeIncomplete || !strings.Contains(strings.Join(result.Limitations, " "), "no supported package sources") {
+		t.Fatalf("unexpected no-sources result: %+v", result)
+	}
+}
+
+func TestOSVScannerRequiresOfflineDatabaseVolume(t *testing.T) {
+	opts := scanOptions(writeFakeDocker(t))
+	opts.ScannerImages[scanapi.ScannerOSV] = "purplepanther-scanner-osv:v2.7.1"
+	runner := New(opts)
 	result := runner.Scan(context.Background(), scanapi.Spec{Scanner: scanapi.ScannerOSV}, t.TempDir(), "")
-	if result.Outcome != scanapi.OutcomeError || !strings.Contains(strings.Join(result.Limitations, " "), "not enabled") {
-		t.Fatalf("unexpected reserved scanner result: %+v", result)
+	if result.Outcome != scanapi.OutcomeError || !strings.Contains(strings.Join(result.Limitations, " "), "offline database volume is not configured") {
+		t.Fatalf("unexpected missing-volume result: %+v", result)
 	}
 }
 

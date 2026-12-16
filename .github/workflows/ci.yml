@@ -70,6 +70,7 @@ jobs:
           PURPLEPANTHER_RUNNER_TOKEN: test-runner-token
           PURPLEPANTHER_RUNNER_IMAGE_BETTERLEAKS: registry.example/purplepanther-scanner-betterleaks@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           PURPLEPANTHER_RUNNER_IMAGE_SYFT: registry.example/purplepanther-scanner-syft@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          PURPLEPANTHER_RUNNER_IMAGE_OSV: registry.example/purplepanther-scanner-osv@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           PURPLEPANTHER_RUNNER_IMAGE_PYTHON: registry.example/python@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           PURPLEPANTHER_RUNNER_IMAGE_NODE: registry.example/node@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           PURPLEPANTHER_RUNNER_IMAGE_GO: registry.example/go@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef

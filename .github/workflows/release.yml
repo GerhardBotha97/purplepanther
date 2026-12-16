@@ -27,6 +27,10 @@ on:
         description: "Pinned Syft base image reference (tag@sha256 digest recommended)"
         required: false
         default: "anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a"
+      osv_image:
+        description: "Pinned OSV-Scanner base image reference (tag@sha256 digest recommended)"
+        required: false
+        default: "ghcr.io/google/osv-scanner:v2.7.1@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde"
 
 permissions:
   contents: read
@@ -38,7 +42,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        target: [server, worker, runner, scanner-betterleaks, scanner-syft]
+        target: [server, worker, runner, scanner-betterleaks, scanner-syft, scanner-osv]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
@@ -65,6 +69,7 @@ jobs:
           sbom: ${{ inputs.sbom }}
           build-args: |
             SYFT_IMAGE=${{ inputs.syft_image }}
+            OSV_IMAGE=${{ inputs.osv_image }}
       - name: Validate and write image digest
         run: |
           set -euo pipefail
@@ -123,7 +128,7 @@ jobs:
         run: |
           set -euo pipefail
           : > image-digests.txt
-          for target in server worker runner scanner-betterleaks scanner-syft; do
+          for target in server worker runner scanner-betterleaks scanner-syft scanner-osv; do
             file="digests/purplepanther-${target}-${{ inputs.version }}.digest"
             if [ ! -f "$file" ]; then
               echo "missing digest artifact for ${target}: ${file}" >&2

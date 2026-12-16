@@ -16,6 +16,16 @@ func clearConfigEnv(t *testing.T) {
 		"PURPLEPANTHER_SCANNER_RUNNER_TOKEN",
 		"PURPLEPANTHER_SECRETS_MODE",
 		"PURPLEPANTHER_SYFT_MODE",
+		"PURPLEPANTHER_OSV_SCANNER_MODE",
+		"PURPLEPANTHER_OSV_SCANNER_BINARY",
+		"PURPLEPANTHER_OSV_SCANNER_TIMEOUT",
+		"PURPLEPANTHER_OSV_DB_DIR",
+		"PURPLEPANTHER_OSV_DB_URL",
+		"PURPLEPANTHER_OSV_DB_ECOSYSTEMS",
+		"PURPLEPANTHER_OSV_DB_TIMEOUT",
+		"PURPLEPANTHER_RUNNER_IMAGE_OSV",
+		"PURPLEPANTHER_RUNNER_OSV_DB_VOLUME",
+		"PURPLEPANTHER_RUNNER_OSV_TIMEOUT",
 		"PURPLEPANTHER_RUNNER_SCAN_CONCURRENCY",
 		"PURPLEPANTHER_RUNNER_SCAN_TIMEOUT",
 		"PURPLEPANTHER_RUNNER_BETTERLEAKS_TIMEOUT",
@@ -52,8 +62,14 @@ func TestLoadDefaultsToLocalWithoutRunnerURL(t *testing.T) {
 	if cfg.RunnerRole != "all" {
 		t.Fatalf("RunnerRole = %q", cfg.RunnerRole)
 	}
-	if cfg.SecretsMode != "local" || cfg.SyftMode != "local" {
-		t.Fatalf("modes = %q/%q, want local/local", cfg.SecretsMode, cfg.SyftMode)
+	if cfg.SecretsMode != "local" || cfg.SyftMode != "local" || cfg.OSVScannerMode != "disabled" {
+		t.Fatalf("modes = %q/%q/%q, want local/local/disabled", cfg.SecretsMode, cfg.SyftMode, cfg.OSVScannerMode)
+	}
+	if cfg.OSVScannerBinary != "osv-scanner" || cfg.OSVScannerTimeout != 2*time.Minute || cfg.OSVDatabaseTimeout != 10*time.Minute {
+		t.Fatalf("unexpected OSV defaults: binary=%q timeout=%s db_timeout=%s", cfg.OSVScannerBinary, cfg.OSVScannerTimeout, cfg.OSVDatabaseTimeout)
+	}
+	if cfg.RunnerScannerImageOSV != "purplepanther-scanner-osv:v2.7.1-local" || cfg.RunnerOSVTimeout != 2*time.Minute {
+		t.Fatalf("unexpected OSV runner defaults: image=%q timeout=%s", cfg.RunnerScannerImageOSV, cfg.RunnerOSVTimeout)
 	}
 	if cfg.RunnerScanConcurrency != 1 || cfg.RunnerScanTimeout != 2*time.Minute {
 		t.Fatalf("unexpected scan defaults: concurrency=%d timeout=%s", cfg.RunnerScanConcurrency, cfg.RunnerScanTimeout)
@@ -85,6 +101,16 @@ func TestLoadRunnerDefaultsAndExplicitSwitches(t *testing.T) {
 	t.Setenv("PURPLEPANTHER_RUNNER_SCAN_CONCURRENCY", "3")
 	t.Setenv("PURPLEPANTHER_RUNNER_SCAN_TIMEOUT", "90s")
 	t.Setenv("PURPLEPANTHER_RUNNER_BETTERLEAKS_TIMEOUT", "45s")
+	t.Setenv("PURPLEPANTHER_RUNNER_OSV_TIMEOUT", "75s")
+	t.Setenv("PURPLEPANTHER_OSV_SCANNER_MODE", "runner")
+	t.Setenv("PURPLEPANTHER_OSV_SCANNER_BINARY", "/usr/local/bin/osv-scanner")
+	t.Setenv("PURPLEPANTHER_OSV_SCANNER_TIMEOUT", "30s")
+	t.Setenv("PURPLEPANTHER_OSV_DB_DIR", "/var/lib/osv")
+	t.Setenv("PURPLEPANTHER_OSV_DB_URL", "http://osv-db.internal")
+	t.Setenv("PURPLEPANTHER_OSV_DB_ECOSYSTEMS", "npm,Go")
+	t.Setenv("PURPLEPANTHER_OSV_DB_TIMEOUT", "4m")
+	t.Setenv("PURPLEPANTHER_RUNNER_IMAGE_OSV", "registry/scanner-osv@sha256:abc")
+	t.Setenv("PURPLEPANTHER_RUNNER_OSV_DB_VOLUME", "osvtest")
 	t.Setenv("PURPLEPANTHER_RUNNER_REQUIRE_DIGEST", "true")
 	cfg, err = Load()
 	if err != nil {
@@ -93,8 +119,14 @@ func TestLoadRunnerDefaultsAndExplicitSwitches(t *testing.T) {
 	if cfg.RunnerRole != "scan" || cfg.SecretsMode != "local" || cfg.SyftMode != "disabled" {
 		t.Fatalf("unexpected explicit config: %+v", cfg)
 	}
-	if cfg.RunnerScanConcurrency != 3 || cfg.RunnerScanTimeout != 90*time.Second || cfg.RunnerBetterleaksTimeout != 45*time.Second || cfg.RunnerSyftTimeout != 90*time.Second {
+	if cfg.RunnerScanConcurrency != 3 || cfg.RunnerScanTimeout != 90*time.Second || cfg.RunnerBetterleaksTimeout != 45*time.Second || cfg.RunnerSyftTimeout != 90*time.Second || cfg.RunnerOSVTimeout != 75*time.Second {
 		t.Fatalf("unexpected scan timing config: %+v", cfg)
+	}
+	if cfg.OSVScannerMode != "runner" || cfg.OSVScannerBinary != "/usr/local/bin/osv-scanner" || cfg.OSVScannerTimeout != 30*time.Second || cfg.OSVDatabaseDir != "/var/lib/osv" || cfg.OSVDatabaseURL != "http://osv-db.internal" || cfg.OSVDatabaseEcosystems != "npm,Go" || cfg.OSVDatabaseTimeout != 4*time.Minute {
+		t.Fatalf("unexpected OSV scanner config: %+v", cfg)
+	}
+	if cfg.RunnerScannerImageOSV != "registry/scanner-osv@sha256:abc" || cfg.RunnerOSVDBVolume != "osvtest" {
+		t.Fatalf("unexpected OSV runner config: %+v", cfg)
 	}
 	if !cfg.RunnerRequireDigest {
 		t.Fatal("require digest not loaded")
@@ -166,6 +198,7 @@ func TestLoadRejectsInvalidRunnerConfig(t *testing.T) {
 		{"PURPLEPANTHER_RUNNER_ROLE", "build"},
 		{"PURPLEPANTHER_SECRETS_MODE", "docker"},
 		{"PURPLEPANTHER_SYFT_MODE", "remote"},
+		{"PURPLEPANTHER_OSV_SCANNER_MODE", "network"},
 		{"PURPLEPANTHER_RUNNER_SCAN_TIMEOUT", "soon"},
 		{"PURPLEPANTHER_RUNNER_SCAN_MAX_OUTPUT_BYTES", "0"},
 	}

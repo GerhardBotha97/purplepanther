@@ -178,6 +178,11 @@ func (r *Runner) Ready(ctx context.Context) (map[string]any, error) {
 	for _, key := range sortedKeys(images) {
 		ref := strings.TrimSpace(images[key])
 		if ref == "" {
+			// Optional scanner images may be left unconfigured; the scan
+			// handler reports a clear error if one is requested later.
+			if strings.HasPrefix(key, "scan:") {
+				continue
+			}
 			return nil, fmt.Errorf("required image for %s is not configured", key)
 		}
 		if err := validatePinnedImage(ref, r.opts.RequireDigest); err != nil {
@@ -185,6 +190,11 @@ func (r *Runner) Ready(ctx context.Context) (map[string]any, error) {
 		}
 		if _, err := r.docker(readyCtx, "image", "inspect", ref); err != nil {
 			return nil, fmt.Errorf("required image %s for %s is not present", ref, key)
+		}
+	}
+	if (r.role == RoleScan || r.role == RoleAll) && strings.TrimSpace(r.opts.ScannerOSVDBVolume) != "" {
+		if _, err := r.docker(readyCtx, "volume", "inspect", r.opts.ScannerOSVDBVolume); err != nil {
+			return nil, fmt.Errorf("OSV database volume %s is not present", r.opts.ScannerOSVDBVolume)
 		}
 	}
 	return map[string]any{
@@ -352,6 +362,30 @@ func (r *Runner) CleanupActive(ctx context.Context) (int, error) {
 		r.untrackVolume(name)
 	}
 	return removed, firstErr
+}
+
+func (r *Runner) scannerImageVersion(ctx context.Context, image string) string {
+	inspectCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := r.docker(inspectCtx, "image", "inspect", "--format", `{{index .Config.Labels "org.opencontainers.image.version"}}`, image)
+	if err == nil {
+		version := strings.TrimSpace(out)
+		if version != "" && version != "<no value>" {
+			return version
+		}
+	}
+	ref := image
+	if index := strings.Index(ref, "@"); index >= 0 {
+		ref = ref[:index]
+	}
+	lastSlash := strings.LastIndex(ref, "/")
+	if colon := strings.LastIndex(ref, ":"); colon > lastSlash {
+		tag := strings.TrimSpace(ref[colon+1:])
+		if tag != "" && tag != "latest" {
+			return tag
+		}
+	}
+	return ""
 }
 
 func splitLines(value string) []string {

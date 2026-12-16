@@ -12,6 +12,7 @@ web:
 scanner-images:
 	docker build --target scanner-betterleaks -t purplepanther-scanner-betterleaks:local .
 	docker build --target scanner-syft -t purplepanther-scanner-syft:local .
+	docker build --target scanner-osv -t purplepanther-scanner-osv:v2.7.1-local .
 
 up: scanner-images
 	docker compose up --build

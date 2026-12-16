@@ -42,17 +42,24 @@ type Config struct {
 	AICostInputPer1M  float64
 	AICostOutputPer1M float64
 
-	GitHubAppID         int64
-	GitHubPrivateKey    string
-	GitHubWebhookSecret string
-	GitHubAPIURL        string
-	GitHubCheckName     string
-	GitHubAICheckName   string
-	PublicURL           string
-	BetterleaksBinary   string
-	SecretHMACKey       string
-	SecretsMode         string
-	SyftMode            string
+	GitHubAppID           int64
+	GitHubPrivateKey      string
+	GitHubWebhookSecret   string
+	GitHubAPIURL          string
+	GitHubCheckName       string
+	GitHubAICheckName     string
+	PublicURL             string
+	BetterleaksBinary     string
+	SecretHMACKey         string
+	SecretsMode           string
+	SyftMode              string
+	OSVScannerMode        string
+	OSVScannerBinary      string
+	OSVScannerTimeout     time.Duration
+	OSVDatabaseDir        string
+	OSVDatabaseURL        string
+	OSVDatabaseEcosystems string
+	OSVDatabaseTimeout    time.Duration
 
 	NotifyWebhookURL string
 	NotifySlackURL   string
@@ -85,6 +92,9 @@ type Config struct {
 	RunnerScanMaxOutputBytes      int
 	RunnerScannerImageBetterleaks string
 	RunnerScannerImageSyft        string
+	RunnerScannerImageOSV         string
+	RunnerOSVDBVolume             string
+	RunnerOSVTimeout              time.Duration
 	RunnerShutdownTimeout         time.Duration
 	RunnerReapInterval            time.Duration
 	RunnerTLSCertFile             string
@@ -137,6 +147,11 @@ func Load() (Config, error) {
 		SecretHMACKey:                 env("PURPLEPANTHER_SECRET_HMAC_KEY", ""),
 		SecretsMode:                   env("PURPLEPANTHER_SECRETS_MODE", ""),
 		SyftMode:                      env("PURPLEPANTHER_SYFT_MODE", ""),
+		OSVScannerMode:                env("PURPLEPANTHER_OSV_SCANNER_MODE", ""),
+		OSVScannerBinary:              env("PURPLEPANTHER_OSV_SCANNER_BINARY", "osv-scanner"),
+		OSVDatabaseDir:                env("PURPLEPANTHER_OSV_DB_DIR", ""),
+		OSVDatabaseURL:                env("PURPLEPANTHER_OSV_DB_URL", "https://osv-vulnerabilities.storage.googleapis.com"),
+		OSVDatabaseEcosystems:         env("PURPLEPANTHER_OSV_DB_ECOSYSTEMS", ""),
 		NotifyWebhookURL:              env("PURPLEPANTHER_NOTIFY_WEBHOOK_URL", ""),
 		NotifySlackURL:                env("PURPLEPANTHER_NOTIFY_SLACK_WEBHOOK_URL", ""),
 		SMTPHost:                      env("PURPLEPANTHER_SMTP_HOST", ""),
@@ -156,6 +171,8 @@ func Load() (Config, error) {
 		RunnerRequireDigest:           envBool("PURPLEPANTHER_RUNNER_REQUIRE_DIGEST", false),
 		RunnerScannerImageBetterleaks: env("PURPLEPANTHER_RUNNER_IMAGE_BETTERLEAKS", "purplepanther-scanner-betterleaks:local"),
 		RunnerScannerImageSyft:        env("PURPLEPANTHER_RUNNER_IMAGE_SYFT", "purplepanther-scanner-syft:local"),
+		RunnerScannerImageOSV:         env("PURPLEPANTHER_RUNNER_IMAGE_OSV", "purplepanther-scanner-osv:v2.7.1-local"),
+		RunnerOSVDBVolume:             env("PURPLEPANTHER_RUNNER_OSV_DB_VOLUME", ""),
 		RunnerTLSCertFile:             env("PURPLEPANTHER_RUNNER_TLS_CERT_FILE", ""),
 		RunnerTLSKeyFile:              env("PURPLEPANTHER_RUNNER_TLS_KEY_FILE", ""),
 		RunnerTLSClientCAFile:         env("PURPLEPANTHER_RUNNER_TLS_CLIENT_CA_FILE", ""),
@@ -195,6 +212,15 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	if cfg.RunnerSyftTimeout, err = envDuration("PURPLEPANTHER_RUNNER_SYFT_TIMEOUT", cfg.RunnerScanTimeout); err != nil {
+		return Config{}, err
+	}
+	if cfg.RunnerOSVTimeout, err = envDuration("PURPLEPANTHER_RUNNER_OSV_TIMEOUT", cfg.RunnerScanTimeout); err != nil {
+		return Config{}, err
+	}
+	if cfg.OSVScannerTimeout, err = envDuration("PURPLEPANTHER_OSV_SCANNER_TIMEOUT", 2*time.Minute); err != nil {
+		return Config{}, err
+	}
+	if cfg.OSVDatabaseTimeout, err = envDuration("PURPLEPANTHER_OSV_DB_TIMEOUT", 10*time.Minute); err != nil {
 		return Config{}, err
 	}
 	if cfg.RunnerScanMaxOutputBytes, err = envInt("PURPLEPANTHER_RUNNER_SCAN_MAX_OUTPUT_BYTES", 32<<20); err != nil {
@@ -332,6 +358,16 @@ func normalizeConfigEnums(cfg *Config) error {
 	case "local", "runner", "disabled":
 	default:
 		return fmt.Errorf("PURPLEPANTHER_SYFT_MODE must be local, runner, or disabled")
+	}
+
+	cfg.OSVScannerMode = strings.ToLower(strings.TrimSpace(cfg.OSVScannerMode))
+	if cfg.OSVScannerMode == "" {
+		cfg.OSVScannerMode = "disabled"
+	}
+	switch cfg.OSVScannerMode {
+	case "local", "runner", "disabled":
+	default:
+		return fmt.Errorf("PURPLEPANTHER_OSV_SCANNER_MODE must be local, runner, or disabled")
 	}
 	return nil
 }

@@ -36,7 +36,7 @@ flowchart LR
     subgraph scanner_containers["Ephemeral scanner containers<br/>network none, read-only rootfs,<br/>non-root, cap-drop ALL, PID/mem/CPU limits"]
         bl["Betterleaks v2.0.2<br/>detection-only, redacted, HMAC fingerprints"]
         syft["Syft v1.57.2<br/>SBOM JSON package catalog"]
-        osv_scanner["osv-scanner (reserved id)"]
+        osv_scanner["OSV-Scanner v2.7.1<br/>offline source scan,<br/>read-only /osv-db volume"]
     end
 
     user -->|HTTPS| proxy --> server
@@ -52,7 +52,9 @@ flowchart LR
     sdocker --> syft
     sdocker -.-> osv_scanner
     worker -->|AI analysis request| model
-    worker -->|scheduled advisory sync| osv
+    worker -->|scheduled osv.sync API queries +<br/>ecosystem all.zip downloads| osv
+    worker -->|atomic writes| osvdb[("osvdb Docker volume<br/>osv-scalibr/{Ecosystem}/all.zip")]
+    osvdb -.->|read-only mount /osv-db| scanner_containers
     server -->|encrypted model key settings| model
 ```
 
@@ -79,7 +81,7 @@ flowchart TB
         scanner["scanner runner<br/>separate token/pool"]
         subgraph sandbox["Sandboxed execution"]
             c1["verification container"]
-            c2["scanner container<br/>no network, ro rootfs,<br/>read-only volume workspace,<br/>no host bind paths"]
+            c2["scanner container<br/>no network, ro rootfs,<br/>read-only volume workspace,<br/>optional ro OSV DB volume,<br/>no host bind paths"]
         end
     end
 
@@ -285,9 +287,11 @@ flowchart LR
     subgraph worker["Worker"]
         sec["Secrets adapter result<br/>outcome, scanner_version, coverage"]
         syft["Syft enrichment detailed result<br/>mode, outcome, version, duration, limitations"]
+        osvm["OSV-Scanner detailed result<br/>mode, outcome, version, duration, limitations"]
         cov["scanCoverage map"]
         sec --> cov
         syft --> cov
+        osvm --> cov
     end
     cov -->|marshal JSON| update["UpdateScanRun<br/>coverage jsonb"]
     update --> db[("scan_runs.coverage")]
@@ -300,8 +304,8 @@ flowchart LR
 ```mermaid
 flowchart TD
     commit["Signed/tagged commit"] --> build["release-images workflow"]
-    build --> matrix["Matrix targets:<br/>server, worker, runner,<br/>scanner-betterleaks, scanner-syft"]
-    matrix --> bases["Pinned base images<br/>Dockerfile @sha256 refs<br/>Syft image digest arg"]
+    build --> matrix["Matrix targets:<br/>server, worker, runner,<br/>scanner-betterleaks, scanner-syft, scanner-osv"]
+    matrix --> bases["Pinned base images<br/>Dockerfile @sha256 refs<br/>Syft + OSV image digest args"]
     matrix --> sbom["BuildKit image SBOM<br/>(required when push=true)"]
     matrix --> digest["Validate sha256 digest<br/>upload digest artifact"]
     digest --> push["Optional push to registry"]
@@ -322,8 +326,9 @@ flowchart TD
     claim --> fetch["Fetch repository tarball / PR diff<br/>with installation token"]
     fetch --> extract["Bounded safe extraction"]
     extract --> secret["Secrets scan<br/>local or scanner-runner"]
-    secret --> sca["SCA inventory parsers<br/>+ Syft enrichment (local/runner/disabled)"]
-    sca --> advisories["Advisory match<br/>OSV generation + fixture fallback"]
+    secret --> sca["SCA inventory parsers<br/>(npm, PyPI, Go, Cargo, Pipenv, Poetry,<br/>NuGet, Bundler, Composer, Maven, Gradle,<br/>Swift, Pub, Hex)<br/>+ Syft enrichment"]
+    sca --> osvscan["Optional OSV-Scanner offline scan<br/>(local/runner/disabled)<br/>read-only OSV DB volume"]
+    osvscan --> advisories["Advisory match + dedupe/fixed-version enrichment<br/>OSV querybatch generation + OSV-Scanner + fixture fallback"]
     advisories --> licenses["License policy"]
     licenses --> sboms["CycloneDX 1.6 + SPDX 2.3 SBOMs"]
     sboms --> ai["Optional AI SAST<br/>bounded read-only context + verification"]
@@ -349,7 +354,62 @@ sequenceDiagram
     OSV-->>W: vulnerabilities
     W->>W: normalize severity/CVSS/affected versions
     W->>DB: atomic ApplyAdvisoryGeneration<br/>upsert current + withdraw missing
-    Note over W,DB: Scanner containers never need egress;<br/>repository scans match against stored generation.
+    W->>W: determine ecosystems (configured or inventory-derived)
+    W->>OSV: conditional GET /{ecosystem}/all.zip<br/>(bounded, ETag/Last-Modified)
+    OSV-->>W: zip archive or 304 not modified
+    W->>DB: temp file + fsync + atomic rename into<br/>osvdb/osv-scalibr/{ecosystem}/all.zip
+    W->>DB: FinishAdvisorySync stats (osv_db downloaded/not_modified/errors)
+    Note over W,DB: Scanner containers never need egress;<br/>repository scans match against stored generation<br/>and optional read-only offline OSV database volume.
+```
+
+## 14. OSV-Scanner offline execution flow
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant W as worker<br/>(SCA + OSV scanner client)
+    participant SR as scanner-runner<br/>(ROLE=scan)
+    participant D as Docker daemon
+    participant DB as osvdb volume<br/>(osv-scalibr/{ecosystem}/all.zip)
+    participant OSV as OSV-Scanner container<br/>(--offline)
+
+    W->>W: sca.Analyze + Syft enrichment<br/>build inventory + PURLs
+    W->>SR: POST /v1/scan spec {scanner:"osv-scanner"}<br/>bounded workspace archive + bearer token
+    SR->>D: validate configured OSV DB volume exists
+    SR->>SR: check scanner-osv image + digest pin<br/>ensure image present
+    SR->>D: create hardened scanner container<br/>network none, ro rootfs, cap-drop ALL,<br/>user 65534, PID/mem/CPU limits
+    SR->>D: mount workspace ro /workspace<br/>and OSV DB volume ro /osv-db
+    SR->>OSV: scan source --offline --recursive<br/>--format json --allow-no-lockfiles /workspace<br/>OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY=/osv-db
+    OSV->>DB: read-only load all.zip
+    OSV-->>SR: JSON findings + packages (exit 0/1)
+    SR->>SR: normalize advisory ID/aliases/severity,<br/>fixed version, relative source path,<br/>extraction/no-source limitations
+    SR->>D: rm -f container + workspace volumes (always)
+    SR-->>W: scanapi.Result (findings/packages/outcome/version)
+    W->>W: convert findings → advisory matches<br/>dedupe with querybatch/fixture matches<br/>enrich fixed versions
+    W->>W: add missing packages; persist snapshot,<br/>findings, advisory_matches matcher=osv-scanner-v1
+    W->>W: persist coverage.scanners.osv metadata
+```
+
+## 15. Broader inventory ecosystem coverage
+
+```mermaid
+flowchart LR
+    repo["Repository workspace"] --> n1["npm package-lock/yarn"]
+    repo --> n2["PyPI requirements/Pipfile/pyproject"]
+    repo --> n3["Go go.mod"]
+    repo --> n4["Rust Cargo.lock"]
+    repo --> n5["NuGet packages.lock.json"]
+    repo --> n6["Ruby Gemfile.lock"]
+    repo --> n7["PHP composer.lock"]
+    repo --> n8["Maven pom.xml / Gradle lockfile"]
+    repo --> n9["Swift Package.resolved"]
+    repo --> n10["Dart pubspec.lock"]
+    repo --> n11["Elixir mix.lock"]
+    n1 & n2 & n3 & n4 & n5 & n6 & n7 & n8 & n9 & n10 & n11 --> inv["Normalized inventory<br/>PURL + scope + source file"]
+    inv --> syft["Syft runner enrichment"]
+    inv --> osvexec["OSV-Scanner runner offline matching"]
+    syft --> merged["Merged inventory + advisory matches<br/>+ SBOMs + license policy"]
+    osvexec --> merged
 ```
 
 ## Operational references

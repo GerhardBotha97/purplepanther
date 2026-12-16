@@ -29,17 +29,27 @@ const (
 // scannerExecutor describes how a scanner id maps to a container invocation
 // and normalized result. Adding OSV-Scanner later only requires registering a
 // new executor.
+type scannerMount struct {
+	Type            string
+	Source          string
+	Target          string
+	ReadOnly        bool
+	RequireExisting bool
+}
+
 type scannerExecutor struct {
 	id        string
 	buildArgs func(spec scanapi.Spec, configPath string) []string
 	env       func(spec scanapi.Spec) map[string]string
 	stdin     func(spec scanapi.Spec) string
+	mounts    func(opts Options) ([]scannerMount, error)
 	parse     func(spec scanapi.Spec, stdout, stderr string, exitCode int) scanapi.Result
 }
 
 var scannerExecutors = map[string]scannerExecutor{
 	scanapi.ScannerBetterleaks: betterleaksExecutor(),
 	scanapi.ScannerSyft:        syftExecutor(),
+	scanapi.ScannerOSV:         osvScannerExecutor(),
 }
 
 func (r *Runner) handleScan(w http.ResponseWriter, req *http.Request) {
@@ -223,6 +233,24 @@ func (r *Runner) runScanner(ctx context.Context, spec scanapi.Spec, workspaceDir
 	if spec.Config != "" && configDir == "" {
 		return scanErrorResult(spec.Scanner, "scanner config is missing")
 	}
+	var extraMounts []scannerMount
+	if executor.mounts != nil {
+		mounts, err := executor.mounts(r.opts)
+		if err != nil {
+			return scanErrorResult(spec.Scanner, err.Error())
+		}
+		extraMounts = mounts
+	}
+	for _, mount := range extraMounts {
+		if mount.Type == "volume" && mount.RequireExisting {
+			inspectCtx, cancelInspect := context.WithTimeout(ctx, 10*time.Second)
+			_, err := r.docker(inspectCtx, "volume", "inspect", mount.Source)
+			cancelInspect()
+			if err != nil {
+				return scanErrorResult(spec.Scanner, fmt.Sprintf("required %s volume %q is not available", spec.Scanner, mount.Source))
+			}
+		}
+	}
 	if err := r.ensureImage(ctx, image); err != nil {
 		return scanRetryableErrorResult(spec.Scanner, err.Error())
 	}
@@ -331,6 +359,13 @@ func (r *Runner) runScanner(ctx context.Context, spec scanapi.Spec, workspaceDir
 	for _, envName := range envNames {
 		createArgs = append(createArgs, "-e", envName)
 	}
+	for _, mount := range extraMounts {
+		spec := "type=" + mount.Type + ",source=" + mount.Source + ",target=" + mount.Target
+		if mount.ReadOnly {
+			spec += ",readonly"
+		}
+		createArgs = append(createArgs, "--mount", spec)
+	}
 	if configPath != "" {
 		createArgs = append(createArgs,
 			"--mount", "type=volume,source="+configVolume+",target=/config,readonly",
@@ -388,7 +423,13 @@ func (r *Runner) runScanner(ctx context.Context, spec scanapi.Spec, workspaceDir
 	if stdout.Overflow() {
 		return scanErrorResult(spec.Scanner, fmt.Sprintf("scanner output exceeded %d bytes", r.opts.MaxScanOutputBytes))
 	}
-	return executor.parse(spec, stdout.String(), stderr.String(), exitCode)
+	result := executor.parse(spec, stdout.String(), stderr.String(), exitCode)
+	if result.ScannerVersion == "" {
+		if version := r.scannerImageVersion(ctx, image); version != "" {
+			result.ScannerVersion = version
+		}
+	}
+	return result
 }
 
 func (r *Runner) containerExitCode(ctx context.Context, name string) (int, bool) {
@@ -547,6 +588,72 @@ func syftVersion(stdout string) string {
 		return ""
 	}
 	return strings.TrimSpace(document.Descriptor.Version)
+}
+
+func osvScannerExecutor() scannerExecutor {
+	return scannerExecutor{
+		id: scanapi.ScannerOSV,
+		buildArgs: func(_ scanapi.Spec, _ string) []string {
+			return []string{
+				"scan", "source",
+				"--offline",
+				"--recursive",
+				"--format", "json",
+				"--allow-no-lockfiles",
+				"/workspace",
+			}
+		},
+		env: func(_ scanapi.Spec) map[string]string {
+			return map[string]string{"OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY": "/osv-db"}
+		},
+		stdin: func(_ scanapi.Spec) string { return "" },
+		mounts: func(opts Options) ([]scannerMount, error) {
+			volume := strings.TrimSpace(opts.ScannerOSVDBVolume)
+			if volume == "" {
+				return nil, fmt.Errorf("osv-scanner offline database volume is not configured")
+			}
+			return []scannerMount{
+				{Type: "volume", Source: volume, Target: "/osv-db", ReadOnly: true, RequireExisting: true},
+			}, nil
+		},
+		parse: parseOSVScannerResult,
+	}
+}
+
+func parseOSVScannerResult(_ scanapi.Spec, stdout, stderr string, exitCode int) scanapi.Result {
+	if exitCode != 0 && exitCode != 1 {
+		message := strings.TrimSpace(stderr)
+		if message == "" {
+			message = fmt.Sprintf("osv-scanner exited with code %d", exitCode)
+		}
+		return scanErrorResult(scanapi.ScannerOSV, trimDiagnostic(message))
+	}
+	parsed, err := sca.ParseOSVScannerJSON([]byte(stdout), "/workspace")
+	if err != nil {
+		return scanErrorResult(scanapi.ScannerOSV, "invalid osv-scanner report")
+	}
+	findings := make([]scanner.Finding, 0, len(parsed.Findings))
+	for _, finding := range parsed.Findings {
+		findings = append(findings, finding.ToFinding())
+	}
+	limitations := sca.OSVScannerStderrLimitations(stderr, len(findings))
+	outcome := scanapi.OutcomeComplete
+	if len(limitations) > 0 {
+		outcome = scanapi.OutcomeIncomplete
+	}
+	coverage := scanner.Coverage{
+		Status:       coverageStatusForOutcome(outcome),
+		FilesScanned: len(parsed.Files),
+		Warnings:     append([]string(nil), limitations...),
+	}
+	return scanapi.Result{
+		Scanner:     scanapi.ScannerOSV,
+		Outcome:     outcome,
+		Findings:    findings,
+		Packages:    parsed.Packages,
+		Coverage:    coverage,
+		Limitations: limitations,
+	}
 }
 
 func scanErrorResult(scannerID, message string) scanapi.Result {

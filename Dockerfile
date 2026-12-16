@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1.7
 ARG SYFT_IMAGE=anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a
+ARG OSV_IMAGE=ghcr.io/google/osv-scanner:v2.7.1@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde
 
 FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS web
 WORKDIR /src/web
@@ -27,6 +28,9 @@ RUN GOBIN=/out go install \
     github.com/betterleaks/betterleaks/v2@${BETTERLEAKS_VERSION}
 
 FROM ${SYFT_IMAGE} AS scanner-syft
+
+FROM ${OSV_IMAGE} AS scanner-osv
+USER 65534:65534
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab AS scanner-betterleaks
 COPY --from=betterleaks /out/betterleaks /usr/local/bin/betterleaks
@@ -57,6 +61,7 @@ FROM worker AS worker-dev
 RUN apk add --no-cache git
 COPY --from=betterleaks /out/betterleaks /usr/local/bin/betterleaks
 COPY --from=scanner-syft /syft /usr/local/bin/syft
+COPY --from=scanner-osv /osv-scanner /usr/local/bin/osv-scanner
 
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS runner
 RUN apk add --no-cache ca-certificates docker-cli
