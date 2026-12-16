@@ -9,8 +9,8 @@ generation, and license policy in one review and findings workflow.
 
 - **Deterministic analysis:** Betterleaks for secrets, multi-ecosystem
   inventory parsers with synced OSV advisories, optional offline OSV-Scanner
-  runner execution, internally generated CycloneDX/SPDX SBOMs, and
-  PurplePanther license policy. These features work without LLM credentials.
+  execution, internally generated CycloneDX/SPDX SBOMs, and PurplePanther
+  license policy. These features work without LLM credentials.
 - **AI SAST:** an operator-authorized model analyzes the pull request diff and
   repository context through read-only tools. Findings are evidence-backed,
   confidence-scored, verified, and advisory by default. OpenAI-compatible
@@ -20,13 +20,18 @@ generation, and license policy in one review and findings workflow.
 - **Enforcement:** deterministic security checks can become required checks.
   AI SAST blocking is opt-in only after an organization accepts the evaluation
   results.
-- **Remediation:** each pull request scan posts one consolidated findings
-  comment. Low/informational-only scans stay comment-only; medium-or-higher
-  scans attach a signed **Fix now** link and a **Copy fix** prompt for a coding
-  agent. Fix now — and only Fix now — opens a fix pull request for deterministic
-  dependency and secret findings, plus validated model-generated code fixes for
-  AI SAST findings when a model is configured. The console records every
-  automated or manual remediation outcome.
+- **Remediation and verification:** each pull request scan posts one
+  consolidated findings comment. Low/informational-only scans stay comment-only;
+  medium-or-higher scans attach a signed **Fix now** link and a **Copy fix**
+  prompt for a coding agent. Fix now — and only Fix now — runs baseline and
+  candidate verification in isolated containers and opens a fix pull request
+  for deterministic dependency/secret findings, plus validated model-generated
+  code fixes for AI SAST findings when a model is configured. Standalone PR
+  verification checks and remediation outcomes are recorded in the console.
+- **Security console and operations:** self-hosted local accounts with browser
+  sessions, scoped API tokens and RBAC, audit log with CSV export, searchable
+  findings/remediation/operations views, functionality and vulnerability graph,
+  notifications, retention jobs, and a React console served by the API.
 
 The authoritative product plan is [plan.md](./plan.md). Architecture and trust
 boundaries are in [docs/architecture.md](./docs/architecture.md), architecture
@@ -64,9 +69,11 @@ eval/ai-sast/        versioned AI SAST evaluation corpus
 ## API
 
 The versioned HTTP API is documented in
-[`/api/v1/openapi.yaml`](http://localhost:8080/api/v1/openapi.yaml). Mutating
+[`internal/api/openapi.yaml`](./internal/api/openapi.yaml). Mutating
 requests accept an `Idempotency-Key` header. List endpoints support `limit` and
 `offset`; authenticated requests are rate-limited per principal.
+`scripts/check-openapi-routes.py` verifies that every HTTP route is covered by
+the OpenAPI document.
 
 ## Local development
 
@@ -154,10 +161,50 @@ Change these passwords before exposing the deployment. The demo AI finding is
 clearly marked as a mock; configure a model for a real evaluation. See
 [demo/README.md](./demo/README.md).
 
+## Testing and CI
+
+CI runs the Go test suite and `go vet`, OpenAPI route coverage, the console
+production build, PostgreSQL-backed store integration tests, Compose and
+production-override config validation, third-party notice checks, real
+scanner-container integration (`scripts/scanner-runner-integration.sh`), and
+full-stack Compose/outage-retry integration
+(`scripts/compose-stack-integration.sh`).
+
+Useful local checks:
+
+```sh
+go test ./...
+go vet ./...
+python3 scripts/check-openapi-routes.py
+./scripts/check-third-party-notices.sh
+make eval-mock
+cd web && npm run build
+```
+
 ## Status
 
-The repository now has a working end-to-end demo: GitHub PR intake, Betterleaks,
-AI SAST, dependency inventory, advisory matching, SBOM generation, license
-policy, API-token RBAC, and a Compose deployment. OIDC sessions, PR baseline
-attribution, advisory synchronization, and production hardening remain.
+PurplePanther has a working end-to-end self-hosted implementation covering
+GitHub App PR intake, deterministic and AI-assisted security checks, finding
+triage, advisory synchronization, dependency inventory, SBOM and license
+policy, remediation/fix pull requests, verification runners, the functionality
+and vulnerability graph, self-service accounts and sessions, scoped API-token
+RBAC, notifications, audit export, retention, and a hardened Compose deployment
+topology.
+
+It is suitable for local evaluation and self-hosted pilots. It is **not yet a
+production-readiness claim**; see [docs/status.md](./docs/status.md) for the
+exact implemented scope and known limitations. Remaining public/production
+release gates include:
+
+- OIDC/SSO sign-in, group mapping, and per-repository browser-user grants.
+- A recorded live-model AI SAST evaluation against a pinned provider/model and
+  a model-provider data-handling review.
+- Per-finding baseline diffing across arbitrary pull request base trees.
+- Production host/rootless-runner validation, load and security testing, and
+  restore/key-rotation drills.
+- Final full upstream license text and third-party notice review, plus a pushed
+  signed release dry run.
+- Broader newer-ecosystem license metadata/parser edge-case coverage; the
+  offline OSV-Scanner remains disabled until explicitly configured.
+
 PurplePanther is released under the MIT License (see [LICENSE](./LICENSE)).

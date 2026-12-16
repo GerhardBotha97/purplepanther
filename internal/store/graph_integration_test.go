@@ -88,7 +88,17 @@ func TestOutboxIntegration(t *testing.T) {
 	if err := st.FailOutbox(ctx, id, claimed.Attempts, "temporary error"); err != nil {
 		t.Fatal(err)
 	}
-	// A stale attempt fence must not complete a re-claimed message.
+	failed, err := st.GetOutbox(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failed.Status != "pending" || !failed.AvailableAt.After(time.Now()) {
+		t.Fatalf("expected pending retry with future backoff, got %+v", failed)
+	}
+	// Simulate the retry backoff elapsed, then verify the stale attempt fence.
+	if _, err := st.pool.Exec(ctx, `UPDATE outbox SET available_at = now() WHERE id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
 	msgs, err = st.ClaimOutbox(ctx, 50, time.Minute)
 	if err != nil {
 		t.Fatal(err)
@@ -100,6 +110,9 @@ func TestOutboxIntegration(t *testing.T) {
 	}
 	if claimed == nil || claimed.Attempts != 2 {
 		t.Fatalf("expected second claim attempt, got %+v", claimed)
+	}
+	if err := st.CompleteOutbox(ctx, id, 1); err == nil {
+		t.Fatal("expected stale attempt completion to be rejected")
 	}
 	if err := st.CompleteOutbox(ctx, id, claimed.Attempts); err != nil {
 		t.Fatal(err)
