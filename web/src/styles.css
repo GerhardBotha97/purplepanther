@@ -613,6 +613,27 @@ p { color: var(--muted); line-height: 1.5; text-wrap: pretty; }
 }
 .detail span { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; }
 .detail strong { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.detail-link {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text);
+  text-decoration: none;
+  font-weight: 600;
+  border-radius: 4px;
+}
+.detail-link strong { font-size: 13px; line-height: 1.35; }
+.detail-link.mono strong { font-size: 12px; }
+.detail-link svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--accent-2);
+  opacity: 0.8;
+  transition: color 120ms ease, opacity 120ms ease;
+}
+.detail-link:hover strong { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.detail-link:hover svg { color: var(--accent); opacity: 1; }
 
 .form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
 .form-grid label, .triage label { display: grid; gap: 7px; color: var(--muted); font-size: 11px; }

@@ -12,6 +12,7 @@ import {
   ChevronRight,
   Copy,
   Database,
+  ExternalLink,
   Eye,
   EyeOff,
   FileJson,
@@ -1422,6 +1423,7 @@ function App() {
       {selectedFinding ? (
         <FindingDrawer
           id={selectedFinding}
+          repositories={repositories}
           canTriage={canMaintain}
           onClose={() => setSelectedFinding(null)}
           onChanged={() => {
@@ -5461,14 +5463,33 @@ function ModalDialog({
   );
 }
 
+function githubRepositoryUrl(fullName: string): string | null {
+  const parts = fullName.trim().split("/").filter(Boolean);
+  if (parts.length !== 2) return null;
+  return `https://github.com/${parts.map(encodeURIComponent).join("/")}`;
+}
+
+function githubFileUrl(fullName: string, branch: string, pathValue?: string, startLine?: number, endLine?: number): string | null {
+  const repositoryUrl = githubRepositoryUrl(fullName);
+  if (!repositoryUrl || !branch.trim() || !pathValue?.trim()) return null;
+  const path = pathValue.trim().split("/").filter(Boolean).map(encodeURIComponent).join("/");
+  if (!path) return null;
+  const line = startLine && startLine > 0
+    ? `#L${startLine}${endLine && endLine > startLine ? `-L${endLine}` : ""}`
+    : "";
+  return `${repositoryUrl}/blob/${encodeURIComponent(branch.trim())}/${path}${line}`;
+}
+
 function FindingDrawer({
   id,
+  repositories,
   canTriage,
   onClose,
   onChanged,
   notify,
 }: {
   id: string;
+  repositories: Repository[];
   canTriage: boolean;
   onClose: () => void;
   onChanged: () => void;
@@ -5588,6 +5609,14 @@ function FindingDrawer({
 
   const requiresExceptionDetails = status === "risk_accepted" || status === "suppressed";
   const expiryValid = !requiresExceptionDetails || (!!expiresAt && new Date(expiresAt).getTime() > Date.now());
+  const repository = detail
+    ? repositories.find((item) => item.id === detail.repository_id || item.full_name === detail.repository_name)
+    : undefined;
+  const repositoryFullName = repository?.full_name ?? detail?.repository_name ?? "";
+  const repositoryUrl = githubRepositoryUrl(repositoryFullName);
+  const sourceUrl = detail && repository?.default_branch
+    ? githubFileUrl(repositoryFullName, repository.default_branch, detail.path, detail.start_line, detail.end_line)
+    : null;
 
   return (
     <div className="drawer-backdrop" onClick={() => closeRef.current()}>
@@ -5671,8 +5700,19 @@ function FindingDrawer({
             </div>
 
             <div className="detail-grid">
-              <Detail label="Repository" value={detail.repository_name} />
-              <Detail label="Location" value={location(detail)} mono />
+              <Detail
+                label="Repository"
+                value={detail.repository_name}
+                href={repositoryUrl ?? undefined}
+                linkTitle={`Open ${detail.repository_name} on GitHub`}
+              />
+              <Detail
+                label="Location"
+                value={location(detail)}
+                mono
+                href={sourceUrl ?? undefined}
+                linkTitle={`Open ${location(detail)} on GitHub`}
+              />
               <Detail label="Confidence" value={confidence(detail.confidence)} />
               <Detail label="Fingerprint" value={detail.fingerprint.slice(0, 18)} mono />
               {detail.decision_expires_at ? (
@@ -5853,11 +5893,36 @@ function EmptyPanel({ icon: Icon, title, body, action }: { icon: LucideIcon; tit
   );
 }
 
-function Detail({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
+function Detail({
+  label,
+  value,
+  mono = false,
+  href,
+  linkTitle,
+}: {
+  label: string;
+  value: string;
+  mono?: boolean;
+  href?: string;
+  linkTitle?: string;
+}) {
   return (
     <div className="detail">
       <span>{label}</span>
-      <strong className={mono ? "mono" : ""}>{value}</strong>
+      {href ? (
+        <a
+          className={`detail-link${mono ? " mono" : ""}`}
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={linkTitle}
+        >
+          <strong>{value}</strong>
+          <ExternalLink size={13} aria-hidden="true" />
+        </a>
+      ) : (
+        <strong className={mono ? "mono" : ""}>{value}</strong>
+      )}
     </div>
   );
 }
