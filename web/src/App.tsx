@@ -814,6 +814,7 @@ function roleRank(role?: Role): number {
 function authLabel(value?: string): string {
   switch ((value ?? "").toLowerCase()) {
     case "user_session":
+    case "cookie_session":
       return "Username & password session";
     case "development":
       return "Development session";
@@ -1133,7 +1134,7 @@ function App() {
               <small>
                 {principal?.auth_type === "development"
                   ? "Development session"
-                  : principal?.auth_type === "user_session"
+                  : principal?.auth_type === "user_session" || principal?.auth_type === "cookie_session"
                     ? "User session"
                     : "API token session"}
               </small>
