@@ -91,8 +91,9 @@ Each temporary container is launched with:
   requires verification to pass before opening a fix pull request.
 - Verification outcomes can be listed with
   `GET /api/v1/repositories/{id}/verification/runs` (optional `scan_run_id`
-  filter). Projects that need dependency installation require either
-  pre-populated caches or the explicit per-project `network` opt-in.
+  filter) and are shown in repository detail as recent verification runs.
+  Projects that need dependency installation require either pre-populated
+  caches or the explicit per-project `network` opt-in.
 - Default image tags are convenient for local development; production should
   pin images by digest and provide dependency caches or controlled network
   access where tests require package installation.

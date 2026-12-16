@@ -128,7 +128,13 @@ working slice and the remaining gaps; it is not a production-readiness claim.
   verification projects, PR scans run baseline/candidate verification through
   the verification runner, publish a `PurplePanther Verification` check, persist
   the run (including `scan_run_id`) and summarize it in the PR comment. Recent
-  runs are exposed by `GET /api/v1/repositories/{id}/verification/runs`.
+  runs are exposed by `GET /api/v1/repositories/{id}/verification/runs` and in
+  the repository detail console view.
+- Operational observability in the console: **Scans & jobs** shows advisory sync
+  runs and OSV database download stats (`GET /api/v1/advisory-sync`),
+  repository detail shows verification run history, and Settings shows the
+  configured default Git history scan depth. `scripts/check-openapi-routes.py`
+  enforces HTTP route/OpenAPI parity in CI.
 - Bounded Git history secret scanning: set `PURPLEPANTHER_HISTORY_SCAN_DEPTH`
   (0 disables; max 5000) or pass `{"history_depth":N}` on a repository scan to
   clone a bounded shallow history in the worker and run Betterleaks git mode

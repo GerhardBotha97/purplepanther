@@ -1254,6 +1254,7 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		"notifications_configured": s.cfg.NotifyWebhookURL != "" || s.cfg.NotifySlackURL != "" || s.cfg.SMTPHost != "",
 		"check_name":               s.cfg.GitHubCheckName,
 		"ai_check_name":            s.cfg.GitHubAICheckName,
+		"history_scan_depth":       s.cfg.HistoryScanDepth,
 	})
 }
 

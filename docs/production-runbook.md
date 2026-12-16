@@ -130,7 +130,8 @@
     `secrets`, `secrets_history` (when history depth is enabled), and `syft`
     metadata, plus `coverage.attribution` (`new`/`existing`/`resolved`, scope
     `full` or `pull_request`) and `coverage.verification` for PR verification
-    checks.
+    checks. The console **Scans & jobs** view shows advisory sync runs and
+    `osv_db` download/error stats from `GET /api/v1/advisory-sync`.
 - **Scheduled scans**: set `PURPLEPANTHER_SCHEDULED_SCAN_INTERVAL` (for example
   `6h`; disabled by default when unset or `0`) to enqueue standard scans for
   active repositories, least-recently-scanned first. Limit per cycle with
@@ -140,12 +141,14 @@
   `PURPLEPANTHER_HISTORY_SCAN_DEPTH` (default `0`/off, max `5000`) to have
   repository scans create a bounded shallow clone and run Betterleaks git mode
   through the scanner runner. Per-request override is
-  `POST /api/v1/repositories/{id}/scan` with `{"history_depth":N}`. Findings
-  include commit evidence and coverage is recorded under
-  `coverage.scanners.secrets_history` (depth, outcome, duration, limitations).
-  Historical findings are not auto-remediated by current-tree reconciliation.
-  The worker image includes `git` for shallow clones; scanner containers remain
-  network-disabled with a read-only workspace.
+  `POST /api/v1/repositories/{id}/scan` with `{"history_depth":N}`, or the
+  **History depth** field in the repository detail console view (leave empty or
+  `0` to use the server default shown in Settings). Findings include commit
+  evidence and coverage is recorded under `coverage.scanners.secrets_history`
+  (depth, outcome, duration, limitations). Historical findings are not
+  auto-remediated by current-tree reconciliation. The worker image includes
+  `git` for shallow clones; scanner containers remain network-disabled with a
+  read-only workspace.
 - **Standalone PR verification**: configure verification projects per
   repository (`PUT /api/v1/repositories/{id}/verification`). PR scans run
   baseline/candidate verification on the verification runner, publish the
@@ -153,8 +156,9 @@
   `PURPLEPANTHER_GITHUB_VERIFICATION_CHECK_NAME`), include status in the PR
   comment, and persist runs listed at
   `GET /api/v1/repositories/{id}/verification/runs` (filter with
-  `scan_run_id`). Baseline failures are reported as `neutral`; candidate test
-  failures and runner errors publish `failure`.
+  `scan_run_id`) and in the repository detail console view. Baseline failures
+  are reported as `neutral`; candidate test failures and runner errors publish
+  `failure`.
 - **Fork pull requests**: PR scans resolve fork head metadata from webhook
   payloads/PR API, try the fork repository tarball, then the base repository
   head SHA and `refs/pull/<number>/head`. Unreachable fork commits surface a

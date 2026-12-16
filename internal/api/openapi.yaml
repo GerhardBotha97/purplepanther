@@ -471,6 +471,7 @@ paths:
                   notifications_configured: { type: boolean }
                   check_name: { type: string }
                   ai_check_name: { type: string }
+                  history_scan_depth: { type: integer, minimum: 0, maximum: 5000 }
   /api/v1/settings/pr-blocking:
     put:
       tags: [operations]
@@ -833,7 +834,7 @@ paths:
         - $ref: '#/components/parameters/Limit'
       responses:
         '200':
-          description: Advisory sync runs
+          description: Advisory sync runs with stats and errors
           content:
             application/json:
               schema:
@@ -841,7 +842,19 @@ paths:
                 properties:
                   advisory_sync_runs:
                     type: array
-                    items: { type: object, additionalProperties: true }
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        source: { type: string }
+                        generation: { type: string }
+                        status: { type: string }
+                        error: { type: string }
+                        stats:
+                          type: object
+                          additionalProperties: true
+                        started_at: { type: string, format: date-time }
+                        finished_at: { type: string, format: date-time }
         '403': { description: Maintainer role required }
   /api/v1/jobs:
     get:

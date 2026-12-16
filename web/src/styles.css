@@ -522,6 +522,19 @@ p { color: var(--muted); line-height: 1.5; }
 .button.compact-button { padding: 6px 9px; font-size: 11px; }
 .repo-detail-head > .button { justify-self: start; }
 .repo-detail-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.repo-history-control { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 11px; }
+.repo-history-control input {
+  width: 92px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--text);
+  border-radius: 10px;
+  padding: 8px 9px;
+  font: inherit;
+  outline: none;
+}
+.repo-history-control input:focus { border-color: var(--accent); }
+.repo-history-control input[aria-invalid="true"] { border-color: rgba(251, 113, 133, 0.7); }
 .profile-projects { display: grid; gap: 8px; margin-top: 12px; }
 .profile-project { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; border: 1px solid var(--line-soft); border-radius: 10px; background: var(--surface-2); padding: 10px 12px; }
 .profile-project strong { display: block; font-size: 12px; }

@@ -235,10 +235,42 @@ type VerificationConfig = {
 type VerificationRun = {
   id: string;
   repository_id: string;
-  remediation_id: string;
+  remediation_id?: string;
+  scan_run_id?: string;
+  trigger?: string;
+  base_revision?: string;
+  head_revision?: string;
   status: string;
   summary: string;
+  result?: Record<string, unknown>;
   created_at: string;
+};
+
+type AdvisorySyncStats = {
+  packages?: number;
+  advisories?: number;
+  upserted?: number;
+  withdrawn?: number;
+  duration_ms?: number;
+  osv_db?: {
+    enabled?: boolean;
+    ecosystems?: string[];
+    downloaded?: number;
+    not_modified?: number;
+    errors?: string[];
+    reason?: string;
+  };
+};
+
+type AdvisorySyncRun = {
+  id: string;
+  source: string;
+  generation?: string;
+  status: string;
+  error?: string;
+  stats?: AdvisorySyncStats;
+  started_at: string;
+  finished_at?: string;
 };
 
 type Remediation = {
@@ -361,6 +393,7 @@ type AppSettings = {
   notifications_configured: boolean;
   check_name: string;
   ai_check_name: string;
+  history_scan_depth?: number;
 };
 
 type ModelSettings = {
@@ -842,6 +875,7 @@ function App() {
   const [licenses, setLicenses] = useState<LicenseFinding[]>([]);
   const [remediations, setRemediations] = useState<Remediation[]>([]);
   const [pullRequests, setPullRequests] = useState<PullRequestReview[]>([]);
+  const [advisorySyncRuns, setAdvisorySyncRuns] = useState<AdvisorySyncRun[]>([]);
   const [tokens, setTokens] = useState<APIToken[]>([]);
   const [users, setUsers] = useState<UserSummary[]>([]);
   const [sessions, setSessions] = useState<UserSession[]>([]);
@@ -903,15 +937,19 @@ function App() {
     setSessions(sessionData.sessions ?? []);
 
     if (canMaintainNow) {
-      const [jobsData, aiData] = await Promise.all([
+      const [jobsData, aiData, advisoryData] = await Promise.all([
         api<{ jobs: Job[] }>("/api/v1/jobs"),
         api<{ ai_runs: AIRun[] }>("/api/v1/ai-runs"),
+        api<{ advisory_sync_runs: AdvisorySyncRun[] }>("/api/v1/advisory-sync?limit=25")
+          .catch(() => ({ advisory_sync_runs: [] as AdvisorySyncRun[] })),
       ]);
       setJobs(jobsData.jobs ?? []);
       setAIRuns(aiData.ai_runs ?? []);
+      setAdvisorySyncRuns(advisoryData.advisory_sync_runs ?? []);
     } else {
       setJobs([]);
       setAIRuns([]);
+      setAdvisorySyncRuns([]);
     }
     if (canAdminNow) {
       const [tokenData, userData, auditData] = await Promise.all([
@@ -991,14 +1029,17 @@ function App() {
     await api(`/api/v1/repositories/${repositoryId}/graph`, { method: "POST" });
   }, []);
 
-  const scanRepository = useCallback(async (repository: Repository, mode?: "in_depth") => {
+  const scanRepository = useCallback(async (repository: Repository, mode?: "in_depth", historyDepth?: number) => {
     if (!canMaintain) return;
     setScanningRepository(repository.id);
     setError("");
     try {
+      const body: Record<string, unknown> = {};
+      if (mode) body.mode = mode;
+      if (historyDepth !== undefined && historyDepth > 0) body.history_depth = historyDepth;
       const result = await api<{ job_id: string; status: string }>(`/api/v1/repositories/${repository.id}/scan`, {
         method: "POST",
-        body: JSON.stringify(mode ? { mode } : {}),
+        body: JSON.stringify(body),
       });
       notify(result.status === "already_queued" ? "A scan is already queued for this repository" : "Repository scan queued");
       await refresh();
@@ -1222,8 +1263,9 @@ function App() {
             canMaintain={canMaintain}
             githubConfigured={!!settings?.github_configured}
             scanning={scanningRepository === selectedRepository.id}
-            onScan={() => void scanRepository(selectedRepository)}
-            onInDepthScan={() => void scanRepository(selectedRepository, "in_depth")}
+            onScan={(historyDepth) => void scanRepository(selectedRepository, undefined, historyDepth)}
+            onInDepthScan={(historyDepth) => void scanRepository(selectedRepository, "in_depth", historyDepth)}
+            defaultHistoryDepth={settings?.history_scan_depth ?? 0}
             onOpenGraph={() => {
               setSelectedRepository(selectedRepository);
               setPage("graph");
@@ -1332,7 +1374,7 @@ function App() {
         {page === "ecosystems" ? <EcosystemsPage /> : null}
         {page === "sboms" ? <SBOMsPage sboms={sboms} repositories={repositories} /> : null}
         {page === "licenses" ? <LicensesPage licenses={licenses} /> : null}
-        {page === "scans" ? <ScansPage scanRuns={scanRuns} jobs={jobs} aiRuns={aiRuns} canMaintain={canMaintain} /> : null}
+        {page === "scans" ? <ScansPage scanRuns={scanRuns} jobs={jobs} aiRuns={aiRuns} advisorySyncRuns={advisorySyncRuns} canMaintain={canMaintain} /> : null}
         {page === "audit" ? <AuditPage events={auditEvents} /> : null}
         {page === "users" ? (
           <UsersPage
@@ -1688,6 +1730,7 @@ function RepositoryDetailPage({
   onSelectFinding,
   onChanged,
   notify,
+  defaultHistoryDepth,
 }: {
   repository: Repository;
   findings: Finding[];
@@ -1696,23 +1739,31 @@ function RepositoryDetailPage({
   canMaintain: boolean;
   githubConfigured: boolean;
   scanning: boolean;
-  onScan: () => void;
-  onInDepthScan: () => void;
+  onScan: (historyDepth?: number) => void;
+  onInDepthScan: (historyDepth?: number) => void;
   onOpenGraph: () => void;
   onBack: () => void;
   onSelectFinding: (id: string) => void;
   onChanged: () => void;
   notify: (message: string) => void;
+  defaultHistoryDepth: number;
 }) {
   const [detail, setDetail] = useState<RepositoryDetail | null>(null);
   const [settings, setSettings] = useState<RepositorySettings | null>(null);
   const [profile, setProfile] = useState<RepositoryProfileRecord | null>(null);
   const [verification, setVerification] = useState<VerificationConfig | null>(null);
+  const [verificationRuns, setVerificationRuns] = useState<VerificationRun[]>([]);
   const [verificationError, setVerificationError] = useState("");
   const [savingVerification, setSavingVerification] = useState(false);
   const [denied, setDenied] = useState("");
+  const [historyDepth, setHistoryDepth] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+
+  const parsedHistoryDepth = historyDepth.trim() === "" ? undefined : Number(historyDepth);
+  const historyDepthValid = parsedHistoryDepth === undefined
+    || (Number.isInteger(parsedHistoryDepth) && parsedHistoryDepth >= 0 && parsedHistoryDepth <= 5000);
+  const requestedHistoryDepth = parsedHistoryDepth !== undefined && parsedHistoryDepth > 0 ? parsedHistoryDepth : undefined;
 
   useEffect(() => {
     let active = true;
@@ -1721,13 +1772,15 @@ function RepositoryDetailPage({
       api<RepositorySettings>(`/api/v1/repositories/${repository.id}/settings`),
       api<RepositoryProfileRecord>(`/api/v1/repositories/${repository.id}/profile`).catch(() => null),
       api<VerificationConfig>(`/api/v1/repositories/${repository.id}/verification`).catch(() => null),
+      api<{ verification_runs: VerificationRun[] }>(`/api/v1/repositories/${repository.id}/verification/runs?limit=25`).catch(() => ({ verification_runs: [] })),
     ])
-      .then(([detailData, settingsData, profileData, verificationData]) => {
+      .then(([detailData, settingsData, profileData, verificationData, verificationRunsData]) => {
         if (!active) return;
         setDetail(detailData);
         setSettings(settingsData);
         setProfile(profileData);
         setVerification(verificationData);
+        setVerificationRuns(verificationRunsData.verification_runs ?? []);
         setDenied(settingsData.denied_licenses.join(", "));
       })
       .catch((cause) => {
@@ -1811,19 +1864,41 @@ function RepositoryDetailPage({
             </button>
             {canMaintain ? (
               <>
+                <label
+                  className="repo-history-control"
+                  title={`Optional Git history scan depth (0-5000). Leave empty or 0 to use the server default${defaultHistoryDepth > 0 ? ` (${defaultHistoryDepth})` : " (disabled)"}.`}
+                >
+                  <span>History depth</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={5000}
+                    step={1}
+                    value={historyDepth}
+                    onChange={(event) => setHistoryDepth(event.target.value)}
+                    placeholder={defaultHistoryDepth > 0 ? String(defaultHistoryDepth) : "Off"}
+                    aria-label="Git history scan depth"
+                    aria-invalid={!historyDepthValid}
+                  />
+                </label>
                 <button
                   className="button secondary"
-                  onClick={onInDepthScan}
-                  disabled={scanning || !githubConfigured || repository.archived}
+                  onClick={() => onInDepthScan(requestedHistoryDepth)}
+                  disabled={scanning || !githubConfigured || repository.archived || !historyDepthValid}
                   title="Deeper repository-only AI SAST scan with larger context and more verification steps"
                 >
                   <Bot size={14} />
                   {scanning ? "Queuing..." : "In-depth scan"}
                 </button>
-                <button className="button" onClick={onScan} disabled={scanning || !githubConfigured || repository.archived}>
+                <button
+                  className="button"
+                  onClick={() => onScan(requestedHistoryDepth)}
+                  disabled={scanning || !githubConfigured || repository.archived || !historyDepthValid}
+                >
                   <Play size={14} />
                   {scanning ? "Queuing..." : "Scan repository"}
                 </button>
+                {!historyDepthValid ? <span className="field-warning">History depth must be 0–5000</span> : null}
               </>
             ) : null}
           </div>
@@ -1985,6 +2060,15 @@ function RepositoryDetailPage({
             </>
           )
         ) : <div className="skeleton-block" />}
+      </section>
+
+      <section className="panel">
+        <PanelHeading
+          title="Verification runs"
+          subtitle="Recent baseline and candidate verification outcomes for this repository."
+          action={<span className="count-pill">{verificationRuns.length} runs</span>}
+        />
+        <VerificationRunsTable runs={verificationRuns} />
       </section>
 
       <section className="panel">
@@ -2877,7 +2961,43 @@ function RemediationsPage({
   );
 }
 
-function ScansPage({ scanRuns, jobs, aiRuns, canMaintain }: { scanRuns: ScanRun[]; jobs: Job[]; aiRuns: AIRun[]; canMaintain: boolean }) {
+function VerificationRunsTable({ runs }: { runs: VerificationRun[] }) {
+  if (runs.length === 0) {
+    return (
+      <EmptyPanel
+        icon={ShieldCheck}
+        title="No verification runs yet"
+        body="PR scans and Fix now remediation record baseline/candidate verification outcomes here."
+      />
+    );
+  }
+  return (
+    <div className="table-wrap">
+      <table className="table">
+        <thead><tr><th>Status</th><th>Trigger</th><th>Revision</th><th>Summary</th><th>Created</th></tr></thead>
+        <tbody>
+          {runs.map((run) => {
+            const trigger = run.trigger || (run.remediation_id ? "remediation" : "pull_request");
+            const revision = run.base_revision || run.head_revision
+              ? `${(run.base_revision || "—").slice(0, 8)} → ${(run.head_revision || "—").slice(0, 8)}`
+              : run.scan_run_id ? `scan ${run.scan_run_id.slice(0, 8)}` : "—";
+            return (
+              <tr key={run.id}>
+                <td><StatusBadge value={run.status} /></td>
+                <td>{trigger.replaceAll("_", " ")}</td>
+                <td className="mono subtle">{revision}</td>
+                <td className="subtle">{run.summary || "—"}</td>
+                <td className="subtle">{formatDate(run.created_at)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function ScansPage({ scanRuns, jobs, aiRuns, advisorySyncRuns, canMaintain }: { scanRuns: ScanRun[]; jobs: Job[]; aiRuns: AIRun[]; advisorySyncRuns: AdvisorySyncRun[]; canMaintain: boolean }) {
   return (
     <div className="page-stack">
       <section className="panel">
@@ -2891,6 +3011,10 @@ function ScansPage({ scanRuns, jobs, aiRuns, canMaintain }: { scanRuns: ScanRun[
             <JobsTable jobs={jobs} />
           </section>
           <section className="panel">
+            <PanelHeading title="Advisory sync" subtitle="OSV querybatch advisory generations and offline OSV database downloads." action={<span className="count-pill">{advisorySyncRuns.length} runs</span>} />
+            <AdvisorySyncTable runs={advisorySyncRuns} />
+          </section>
+          <section className="panel">
             <PanelHeading title="Model usage" subtitle="Pinned provider, model, skill, token usage, and estimated cost per AI run." action={<span className="count-pill">{aiRuns.length} runs</span>} />
             <AIRunsTable runs={aiRuns} />
           </section>
@@ -2900,6 +3024,58 @@ function ScansPage({ scanRuns, jobs, aiRuns, canMaintain }: { scanRuns: ScanRun[
           <div className="readonly-banner"><Eye size={15} /> Job and model operations are visible to maintainers and administrators.</div>
         </section>
       )}
+    </div>
+  );
+}
+
+function advisorySyncStatsText(stats?: AdvisorySyncStats): string {
+  if (!stats) return "—";
+  const parts: string[] = [];
+  if (typeof stats.packages === "number") parts.push(`${stats.packages} packages`);
+  if (typeof stats.advisories === "number") parts.push(`${stats.advisories} advisories`);
+  if (typeof stats.upserted === "number") parts.push(`${stats.upserted} upserted`);
+  if (typeof stats.withdrawn === "number") parts.push(`${stats.withdrawn} withdrawn`);
+  if (stats.osv_db) {
+    const db = stats.osv_db;
+    if (db.enabled === false) {
+      parts.push(`OSV DB: ${db.reason || "not enabled"}`);
+    } else {
+      const ecosystems = db.ecosystems?.length ? db.ecosystems.join(", ") : "configured";
+      parts.push(`OSV DB ${ecosystems}: ${db.downloaded ?? 0} downloaded, ${db.not_modified ?? 0} unchanged${db.errors?.length ? `, ${db.errors.length} errors` : ""}`);
+    }
+  }
+  if (typeof stats.duration_ms === "number") parts.push(`${stats.duration_ms} ms`);
+  return parts.join(" · ") || "—";
+}
+
+function AdvisorySyncTable({ runs }: { runs: AdvisorySyncRun[] }) {
+  if (runs.length === 0) {
+    return (
+      <EmptyPanel
+        icon={Database}
+        title="No advisory sync runs yet"
+        body="Scheduled and bootstrap OSV sync jobs record advisory generation and offline database download stats here."
+      />
+    );
+  }
+  return (
+    <div className="table-wrap">
+      <table className="table">
+        <thead><tr><th>Source</th><th>Generation</th><th>Status</th><th>Stats</th><th>Error</th><th>Started</th><th>Finished</th></tr></thead>
+        <tbody>
+          {runs.map((run) => (
+            <tr key={run.id}>
+              <td className="mono">{run.source || "osv"}</td>
+              <td className="mono subtle">{run.generation || "—"}</td>
+              <td><StatusBadge value={run.status} /></td>
+              <td className="subtle">{advisorySyncStatsText(run.stats)}</td>
+              <td className="subtle">{run.error || "—"}</td>
+              <td className="subtle">{formatDate(run.started_at)}</td>
+              <td className="subtle">{run.finished_at ? formatDate(run.finished_at) : "—"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }
@@ -4177,6 +4353,7 @@ function SettingsPage({
           <Detail label="AI SAST check" value={settings?.ai_check_name ?? "PurplePanther AI SAST"} />
           <Detail label="Notifications" value={settings?.notifications_configured ? "Configured" : "Not configured"} />
           <Detail label="Slack" value={settings?.notifications_configured ? "Via notification settings" : "Set PURPLEPANTHER_NOTIFY_SLACK_WEBHOOK_URL"} />
+          <Detail label="Git history depth" value={settings?.history_scan_depth ? `${settings.history_scan_depth} commits` : "Disabled by default"} />
         </div>
         <p className="subtle">Email, Slack, and generic webhook notifications are configured by the operator through environment variables.</p>
       </section>
