@@ -51,7 +51,7 @@ The demo AI finding is explicitly marked as a mock. Configure
 - **Settings** — authentication, enforcement, and the organization-managed AI
   model provider (admin only for edits).
 
-Click a finding to open the evidence drawer. A maintainer can set a status,
+Select a finding title to open the evidence drawer. A maintainer can set a status,
 record a reason, and set an expiry for risk acceptance or suppression. A viewer
 sees the evidence but no triage controls. Maintainers can also select multiple
 findings and apply a bulk status change.
@@ -80,8 +80,10 @@ it to tell the model what matters, what to ignore, and which paths are excluded.
 Organization defaults are layered with repository overrides. See
 [review-guidance.md](./review-guidance.md).
 
-Open **Account** to change your password or revoke browser sessions. Admins can
-add and remove users under **Administration → Users**.
+Open **Account** to change your password, review the current session, sign out
+other active sessions, or expand session history. Admins can add and remove users
+under **Administration → Users**. List tables throughout the console include
+search and status/category filters.
 
 Download an SBOM from **Supply Chain → Download JSON** to inspect the generated
 CycloneDX or SPDX document.

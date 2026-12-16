@@ -16,19 +16,35 @@ desktop operations are designed for 1280 px and above.
 
 - A skip link moves focus directly to the main content.
 - Sidebar navigation uses native buttons with `aria-current="page"`.
-- The finding drawer traps attention visually, closes with `Escape`, and uses
-  `role="dialog"` with `aria-modal="true"`.
-- Form controls have associated labels; icon-only controls have accessible names
-  or titles.
-- Focus-visible outlines are preserved for keyboard users.
+- Finding-title buttons open the finding drawer; rows and cells do not use
+  pointer-only click handlers.
+- The finding drawer traps focus, closes with `Escape`, locks background
+  scrolling, and restores focus to the invoking finding when closed.
+- Account and token dialogs use `role="dialog"` with `aria-modal="true"`, trap
+  focus, close with `Escape`, lock background scrolling, and restore focus to
+  their trigger.
+- Form controls have associated labels; icon-only controls use explicit
+  `aria-label` accessible names.
+- A consistent `:focus-visible` outline is preserved for keyboard users across
+  buttons, links, fields, summaries, and custom controls.
 
 ## Screen readers and live updates
 
-- The toast uses `role="status"` and `aria-live="polite"`.
+- The toast lives in a persistent `role="status"` and `aria-live="polite"`
+  region so repeated notifications announce reliably.
+- Status counts, result summaries, graph status messages, and validation errors
+  use appropriate live-region or `role="alert"` semantics.
 - Severity, status, engine, and role badges include readable text, not color
   alone.
 - Tables use column headers and readable row order.
-- The loading indicator exposes a progressbar role.
+- Data tables expose labeled search and category filter controls with matching
+  result counts, clear-filter actions, and empty-state messages.
+- The session history is collapsed behind a native disclosure; the current
+  session and other active-session count remain visible without the table rows.
+- The loading indicator exposes a progressbar role; loading skeletons expose a
+  status role and accessible label.
+- Overview compact tables drop secondary columns on narrow screens to avoid
+  clipping; full-width data tables scroll inside their own wrapper.
 
 ## Motion and contrast
 

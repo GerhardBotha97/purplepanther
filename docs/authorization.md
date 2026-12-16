@@ -54,8 +54,10 @@ A signed-in administrator can open **Administration → Users** to:
 - Prevent deletion or demotion of the last administrator
 - Review access changes in the audit log
 
-Every signed-in user can open **Account** to change their own password and list
-or revoke their browser sessions. Changing a password revokes all other sessions.
+Every signed-in user can open **Account** to change their own password and review
+their browser sessions. Account shows the current session and a collapsed history;
+users can sign out other active sessions in bulk or revoke individual sessions.
+Changing a password revokes all other sessions.
 
 ## API tokens
 

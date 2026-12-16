@@ -892,19 +892,28 @@ function App() {
   const [syncingGitHub, setSyncingGitHub] = useState(false);
   const [scanningRepository, setScanningRepository] = useState<string | null>(null);
   const [navOpen, setNavOpen] = useState(false);
+  const toastTimer = useRef<number | null>(null);
 
   const canMaintain = roleRank(principal?.role) >= 2;
   const canAdmin = roleRank(principal?.role) >= 3;
 
   const notify = useCallback((message: string) => {
     setToast(message);
-    window.setTimeout(() => setToast(""), 3200);
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => {
+      toastTimer.current = null;
+      setToast("");
+    }, 3200);
   }, []);
 
   useEffect(() => {
     const onHashChange = () => setPage(pageFromHash());
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
+  useEffect(() => () => {
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
   }, []);
 
   const loadData = useCallback(async (me: Principal) => {
@@ -1102,7 +1111,7 @@ function App() {
             </div>
           </div>
           <p>{error}</p>
-          <button className="button" onClick={() => void bootstrap()}>Retry</button>
+          <button type="button" className="button" onClick={() => void bootstrap()}>Retry</button>
         </div>
       </div>
     );
@@ -1120,7 +1129,7 @@ function App() {
   return (
     <div className="app-shell">
       <a className="skip-link" href="#main-content">Skip to content</a>
-      {loading ? <div className="loading-bar" role="progressbar" aria-label="Loading" /> : null}
+      {loading ? <div className="loading-bar" role="progressbar" aria-label="Refreshing console data" /> : null}
       <aside className={navOpen ? "sidebar nav-open" : "sidebar"}>
         <div className="brand">
           <span className="brand-mark">P</span>
@@ -1148,6 +1157,7 @@ function App() {
                 return (
                   <button
                     key={item.id}
+                    type="button"
                     className={item.id === page ? "nav-item active" : "nav-item"}
                     aria-current={item.id === page ? "page" : undefined}
                     onClick={() => {
@@ -1183,7 +1193,7 @@ function App() {
           </div>
           <div className="role-row">
             <RoleBadge role={principal?.role ?? "viewer"} />
-            <button className="icon-button" title="Sign out" onClick={() => void signOut()}>
+            <button type="button" className="icon-button" title="Sign out" aria-label="Sign out" onClick={() => void signOut()}>
               <LogOut size={15} />
             </button>
           </div>
@@ -1199,12 +1209,12 @@ function App() {
           </div>
           <div className="topbar-actions">
             {canMaintain && principal?.auth_type === "development" ? (
-              <button className="button secondary" onClick={() => void runDemo()} disabled={demoRunning}>
+              <button type="button" className="button secondary" onClick={() => void runDemo()} disabled={demoRunning}>
                 <Play size={15} />
-                {demoRunning ? "Starting..." : "Run demo scan"}
+                {demoRunning ? "Starting…" : "Run demo scan"}
               </button>
             ) : null}
-            <button className="button" onClick={() => void refresh()} disabled={loading}>
+            <button type="button" className="button" onClick={() => void refresh()} disabled={loading}>
               <RefreshCw size={15} className={loading ? "spin" : ""} />
               Refresh
             </button>
@@ -1212,10 +1222,10 @@ function App() {
         </header>
 
         {error ? (
-          <div className="alert">
+          <div className="alert" role="alert">
             <AlertTriangle size={16} />
             <span>{error}</span>
-            <button className="icon-button" onClick={() => setError("")}><X size={14} /></button>
+            <button type="button" className="icon-button" aria-label="Dismiss error" onClick={() => setError("")}><X size={14} /></button>
           </div>
         ) : null}
 
@@ -1227,6 +1237,10 @@ function App() {
             canMaintain={canMaintain}
             onDemo={() => void runDemo()}
             onSelectFinding={setSelectedFinding}
+            onOpenFindings={() => {
+              setPage("findings");
+              if (window.location.hash !== "#findings") window.location.hash = "findings";
+            }}
           />
         ) : null}
         {page === "account" ? (
@@ -1418,12 +1432,14 @@ function App() {
         />
       ) : null}
 
-      {toast ? (
-        <div className="toast" role="status" aria-live="polite">
-          <CheckCircle2 size={16} />
-          <span>{toast}</span>
-        </div>
-      ) : null}
+      <div className="toast-region" role="status" aria-live="polite" aria-atomic="true">
+        {toast ? (
+          <div className="toast">
+            <CheckCircle2 size={16} />
+            <span>{toast}</span>
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -1431,11 +1447,11 @@ function App() {
 function BootScreen() {
   return (
     <div className="center-screen">
-      <div className="boot">
+      <div className="boot" role="status" aria-live="polite">
         <span className="brand-mark">P</span>
         <div>
           <strong>PurplePanther</strong>
-          <small>Loading workspace...</small>
+          <small>Loading workspace…</small>
         </div>
       </div>
     </div>
@@ -1476,36 +1492,42 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
           </div>
         </div>
         <div>
-          <h2>Sign in</h2>
+          <h1 className="auth-title">Sign in</h1>
           <p>Use your PurplePanther account.</p>
         </div>
 
-        {error ? <div className="alert"><AlertTriangle size={16} /> {error}</div> : null}
+        {error ? <div className="alert" role="alert"><AlertTriangle size={16} /> {error}</div> : null}
 
         <label>
           Username
           <input
+            name="username"
             value={username}
             onChange={(event) => setUsername(event.target.value)}
             placeholder="admin"
             autoComplete="username"
+            autoCapitalize="none"
+            spellCheck={false}
+            required
             autoFocus
           />
         </label>
         <label>
           Password
           <input
+            name="password"
             type="password"
             value={password}
             onChange={(event) => setPassword(event.target.value)}
             placeholder="••••••••••"
             autoComplete="current-password"
+            required
           />
         </label>
 
         <button className="button" type="submit" disabled={loading || !username.trim() || !password}>
           <Lock size={15} />
-          {loading ? "Signing in..." : "Sign in"}
+          {loading ? "Signing in…" : "Sign in"}
         </button>
         <p className="fineprint">
           API tokens are for CLI and automation clients. They are managed under Administration → API tokens.
@@ -1522,6 +1544,7 @@ function OverviewPage({
   canMaintain,
   onDemo,
   onSelectFinding,
+  onOpenFindings,
 }: {
   overview: Overview | null;
   findings: Finding[];
@@ -1529,6 +1552,7 @@ function OverviewPage({
   canMaintain: boolean;
   onDemo: () => void;
   onSelectFinding: (id: string) => void;
+  onOpenFindings: () => void;
 }) {
   const severityCounts: Record<string, number> = {
     critical: overview?.critical ?? 0,
@@ -1537,6 +1561,15 @@ function OverviewPage({
     low: overview?.low ?? 0,
     unknown: overview?.unknown ?? 0,
   };
+  const severityTotal = Object.values(severityCounts).reduce((sum, count) => sum + count, 0);
+  const recentFindings = findings.slice(0, 7);
+  const recentScans = scanRuns.slice(0, 7);
+  const recentFindingSearch = useTableFilter(recentFindings, (finding) =>
+    searchableText(finding.title, finding.engine, finding.severity, finding.status, finding.cwe, location(finding)),
+  );
+  const recentScanSearch = useTableFilter(recentScans, (run) =>
+    searchableText(run.kind, run.status, run.outcome, run.head_revision, duration(run.started_at, run.finished_at)),
+  );
 
   return (
     <div className="page-stack">
@@ -1552,7 +1585,7 @@ function OverviewPage({
           icon={Play}
           title="Start the walkthrough"
           body="The seeded demo repository contains a SQL injection, a secret canary, vulnerable dependencies, and a denied license."
-          action={canMaintain ? <button className="button" onClick={onDemo}><Play size={15} /> Run demo scan</button> : null}
+          action={canMaintain ? <button type="button" className="button" onClick={onDemo}><Play size={15} /> Run demo scan</button> : null}
         />
       ) : null}
 
@@ -1560,19 +1593,45 @@ function OverviewPage({
         <section className="panel">
           <PanelHeading
             title="Latest findings"
-            subtitle="Click a row to inspect evidence and triage."
+            subtitle="Select a finding to inspect evidence and triage."
             action={findings.length > 0 ? (
-              <button className="text-button" onClick={() => onSelectFinding(findings[0].id)}>
+              <button type="button" className="text-button" onClick={onOpenFindings}>
                 View all <ChevronRight size={14} />
               </button>
             ) : undefined}
           />
-          <FindingsTable findings={findings.slice(0, 7)} onSelect={onSelectFinding} compact />
+          <TableFilter
+            label="Filter recent findings"
+            name="overview_findings_filter"
+            query={recentFindingSearch.query}
+            onQueryChange={recentFindingSearch.setQuery}
+            total={recentFindings.length}
+            filtered={recentFindingSearch.filtered.length}
+            onClear={recentFindingSearch.clearQuery}
+          />
+          {recentFindingSearch.filtered.length === 0 ? (
+            <TableEmptyState onClear={recentFindingSearch.clearQuery} body="Clear the search to see recent findings." />
+          ) : (
+            <FindingsTable findings={recentFindingSearch.filtered} onSelect={onSelectFinding} compact />
+          )}
         </section>
 
         <section className="panel">
           <PanelHeading title="Scan activity" subtitle="Recent worker executions." />
-          <ScanTable scanRuns={scanRuns.slice(0, 7)} />
+          <TableFilter
+            label="Filter recent scans"
+            name="overview_scans_filter"
+            query={recentScanSearch.query}
+            onQueryChange={recentScanSearch.setQuery}
+            total={recentScans.length}
+            filtered={recentScanSearch.filtered.length}
+            onClear={recentScanSearch.clearQuery}
+          />
+          {recentScanSearch.filtered.length === 0 ? (
+            <TableEmptyState onClear={recentScanSearch.clearQuery} body="Clear the search to see recent scans." />
+          ) : (
+            <ScanTable scanRuns={recentScanSearch.filtered} compact />
+          )}
         </section>
       </div>
 
@@ -1580,20 +1639,30 @@ function OverviewPage({
         <PanelHeading
           title="Severity posture"
           subtitle="Current open finding distribution."
-          action={<span className="count-pill">Last 7 days: {overview?.scans_7d ?? 0} scans · {overview?.findings_7d ?? 0} new findings</span>}
+          action={<span className="count-pill">Last 7 days: {plural(overview?.scans_7d ?? 0, "scan")} · {plural(overview?.findings_7d ?? 0, "new finding")}</span>}
         />
         <div className="severity-grid">
-          {(["critical", "high", "medium", "low", "unknown"] as const).map((severity) => (
-            <div className="severity-tile" key={severity}>
-              <SeverityBadge value={severity} />
-              <strong>{severityCounts[severity]}</strong>
-              <span>{severity === "unknown" ? "unclassified" : severity}</span>
-            </div>
-          ))}
+          {(["critical", "high", "medium", "low", "unknown"] as const).map((severity) => {
+            const count = severityCounts[severity];
+            const share = severityTotal > 0 ? Math.round((count / severityTotal) * 100) : 0;
+            return (
+              <div className="severity-tile" key={severity}>
+                <SeverityBadge value={severity} />
+                <strong>{count}</strong>
+                <span>{share}% of open</span>
+              </div>
+            );
+          })}
         </div>
       </section>
     </div>
   );
+}
+
+function sessionStatus(session: UserSession): "active" | "expired" | "revoked" {
+  if (session.revoked_at) return "revoked";
+  if (new Date(session.expires_at).getTime() <= Date.now()) return "expired";
+  return "active";
 }
 
 function AccountPage({
@@ -1612,7 +1681,33 @@ function AccountPage({
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [error, setError] = useState("");
+  const [sessionError, setSessionError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [revoking, setRevoking] = useState(false);
+  const [sessionState, setSessionState] = useState("all");
+  const sessionSearch = useTableFilter(sessions, (session) =>
+    searchableText(
+      session.id,
+      sessionStatus(session),
+      session.current ? "current" : "other",
+      formatDate(session.created_at),
+      session.last_used_at ? formatDate(session.last_used_at) : "",
+      formatDate(session.expires_at),
+    ),
+  );
+  const visibleSessions = useMemo(
+    () => sessionState === "all"
+      ? sessionSearch.filtered
+      : sessionSearch.filtered.filter((session) => sessionStatus(session) === sessionState),
+    [sessionSearch.filtered, sessionState],
+  );
+  const activeSessions = sessions.filter((session) => sessionStatus(session) === "active");
+  const currentSession = sessions.find((session) => session.current) ?? null;
+  const otherActiveSessions = activeSessions.filter((session) => !session.current);
+  const clearSessionFilters = () => {
+    sessionSearch.clearQuery();
+    setSessionState("all");
+  };
 
   const changePassword = async () => {
     setSaving(true);
@@ -1635,6 +1730,7 @@ function AccountPage({
 
   const revoke = async (session: UserSession) => {
     if (!window.confirm(session.current ? "Sign out of this session?" : "Revoke this session?")) return;
+    setSessionError("");
     try {
       await api(`/api/v1/auth/sessions/${session.id}`, { method: "DELETE" });
       if (session.current) {
@@ -1644,7 +1740,27 @@ function AccountPage({
       notify("Session revoked");
       onChanged();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to revoke session");
+      setSessionError(cause instanceof Error ? cause.message : "Unable to revoke session");
+    }
+  };
+
+  const signOutOtherSessions = async () => {
+    if (otherActiveSessions.length === 0) return;
+    if (!window.confirm(`Sign out ${plural(otherActiveSessions.length, "other active session")}?`)) return;
+    setRevoking(true);
+    setSessionError("");
+    try {
+      const results = await Promise.allSettled(
+        otherActiveSessions.map((session) => api(`/api/v1/auth/sessions/${session.id}`, { method: "DELETE" })),
+      );
+      const failed = results.filter((result) => result.status === "rejected").length;
+      if (failed > 0) throw new Error(`${failed} of ${otherActiveSessions.length} sessions could not be revoked`);
+      notify(otherActiveSessions.length === 1 ? "Other session signed out" : "Other sessions signed out");
+      onChanged();
+    } catch (cause) {
+      setSessionError(cause instanceof Error ? cause.message : "Unable to sign out other sessions");
+    } finally {
+      setRevoking(false);
     }
   };
 
@@ -1665,51 +1781,118 @@ function AccountPage({
         <div className="form-grid">
           <label>
             Current password
-            <input type="password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} autoComplete="current-password" />
+            <input name="current_password" type="password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} autoComplete="current-password" />
           </label>
           <label>
             New password
-            <input type="password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} autoComplete="new-password" placeholder="At least 10 characters" />
+            <input name="new_password" type="password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} autoComplete="new-password" placeholder="At least 10 characters" />
           </label>
         </div>
-        {error ? <div className="alert"><AlertTriangle size={16} /> {error}</div> : null}
+        {error ? <div className="alert" role="alert"><AlertTriangle size={16} /> {error}</div> : null}
         <div className="form-actions">
-          <button className="button" onClick={() => void changePassword()} disabled={saving || !currentPassword || newPassword.length < 10}>
+          <button type="button" className="button" onClick={() => void changePassword()} disabled={saving || !currentPassword || newPassword.length < 10}>
             <Lock size={15} />
-            {saving ? "Updating..." : "Update password"}
+            {saving ? "Updating…" : "Update password"}
           </button>
         </div>
       </section>
 
       <section className="panel">
-        <PanelHeading title="Active sessions" subtitle="Browser sessions for your account." action={<span className="count-pill">{sessions.length} sessions</span>} />
-        {sessions.length === 0 ? (
-          <EmptyPanel icon={UserRound} title="No sessions" body="Session records appear after browser sign-in." />
-        ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead><tr><th>Session</th><th>Created</th><th>Last used</th><th>Expires</th><th>Status</th><th /></tr></thead>
-              <tbody>
-                {sessions.map((session) => (
-                  <tr key={session.id}>
-                    <td className="mono">{session.id.slice(0, 10)}{session.current ? <span className="chip chip-success" style={{ marginLeft: 8 }}>Current</span> : null}</td>
-                    <td className="subtle">{formatDate(session.created_at)}</td>
-                    <td className="subtle">{session.last_used_at ? formatDate(session.last_used_at) : "—"}</td>
-                    <td className="subtle">{formatDate(session.expires_at)}</td>
-                    <td>{session.revoked_at ? <span className="chip chip-muted">Revoked</span> : <span className="chip chip-success">Active</span>}</td>
-                    <td>
-                      {!session.revoked_at ? (
-                        <button className="icon-button danger" title="Revoke session" onClick={() => void revoke(session)}>
-                          <Trash2 size={15} />
-                        </button>
-                      ) : null}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        <PanelHeading
+          title="Active sessions"
+          subtitle="Your current browser session. Other sessions stay collapsed until you need them."
+          action={<span className="count-pill">{otherActiveSessions.length > 0 ? `${otherActiveSessions.length} other active` : "Only this browser"}</span>}
+        />
+        {sessionError ? <div className="alert" role="alert"><AlertTriangle size={16} /> {sessionError}</div> : null}
+        <div className="session-current">
+          <div className="badge-row">
+            <span className="chip chip-success">Current session</span>
+            {currentSession ? <span className="mono subtle">{currentSession.id.slice(0, 10)}</span> : null}
           </div>
+          {currentSession ? (
+            <div className="detail-grid">
+              <Detail label="Signed in" value={formatDate(currentSession.created_at)} />
+              <Detail label="Last used" value={currentSession.last_used_at ? formatDate(currentSession.last_used_at) : "—"} />
+              <Detail label="Expires" value={formatDate(currentSession.expires_at)} />
+              <Detail label="Other active sessions" value={String(otherActiveSessions.length)} />
+            </div>
+          ) : (
+            <p className="subtle">Current session details are unavailable for this authentication mode.</p>
+          )}
+        </div>
+        {otherActiveSessions.length > 0 ? (
+          <div className="session-other">
+            <div>
+              <strong>{plural(otherActiveSessions.length, "other active session")}</strong>
+              <p className="subtle">Sign out sessions you do not recognize, or expand the history to revoke them individually.</p>
+            </div>
+            <button type="button" className="button secondary compact-button" onClick={() => void signOutOtherSessions()} disabled={revoking}>
+              {revoking ? "Signing out…" : "Sign out other sessions"}
+            </button>
+          </div>
+        ) : (
+          <div className="readonly-banner"><CheckCircle2 size={15} /> No other active sessions.</div>
         )}
+        <details className="session-history">
+          <summary>Session history ({sessions.length})</summary>
+          <div className="session-history-body">
+            <TableFilter
+              label="Filter sessions"
+              name="session_filter"
+              query={sessionSearch.query}
+              onQueryChange={sessionSearch.setQuery}
+              total={sessions.length}
+              filtered={visibleSessions.length}
+              onClear={clearSessionFilters}
+            >
+              <select name="session_status" value={sessionState} onChange={(event) => setSessionState(event.target.value)} aria-label="Session status">
+                <option value="all">All statuses</option>
+                <option value="active">Active</option>
+                <option value="expired">Expired</option>
+                <option value="revoked">Revoked</option>
+              </select>
+            </TableFilter>
+            {visibleSessions.length === 0 ? (
+              <TableEmptyState onClear={clearSessionFilters} body="Clear the session filters to see the full history." />
+            ) : (
+              <div className="table-wrap">
+                <table className="table compact">
+                  <thead><tr><th>Session</th><th>Created</th><th>Last used</th><th>Expires</th><th>Status</th><th /></tr></thead>
+                  <tbody>
+                    {visibleSessions.map((session) => {
+                      const state = sessionStatus(session);
+                      return (
+                        <tr key={session.id}>
+                          <td className="mono">
+                            {session.id.slice(0, 10)}
+                            {session.current ? <span className="chip chip-success" style={{ marginLeft: 8 }}>Current</span> : null}
+                          </td>
+                          <td className="subtle date-cell">{formatDate(session.created_at)}</td>
+                          <td className="subtle date-cell">{session.last_used_at ? formatDate(session.last_used_at) : "—"}</td>
+                          <td className="subtle date-cell">{formatDate(session.expires_at)}</td>
+                          <td>
+                            {state === "revoked"
+                              ? <span className="chip chip-muted">Revoked</span>
+                              : state === "expired"
+                                ? <span className="chip chip-warn">Expired</span>
+                                : <span className="chip chip-success">Active</span>}
+                          </td>
+                          <td>
+                            {state === "active" ? (
+                              <button type="button" className="icon-button danger" title="Revoke session" aria-label={`Revoke session ${session.id.slice(0, 10)}`} onClick={() => void revoke(session)}>
+                                <Trash2 size={15} />
+                              </button>
+                            ) : null}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </details>
       </section>
     </div>
   );
@@ -1759,6 +1942,26 @@ function RepositoryDetailPage({
   const [historyDepth, setHistoryDepth] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [findingSeverity, setFindingSeverity] = useState("all");
+  const [findingStatus, setFindingStatus] = useState("all");
+  const findingSearch = useTableFilter(findings, (finding) =>
+    searchableText(finding.title, finding.engine, finding.severity, finding.status, finding.cwe, location(finding), finding.path),
+  );
+  const filteredFindings = useMemo(
+    () => findingSearch.filtered.filter((finding) => {
+      if (findingSeverity !== "all" && finding.severity !== findingSeverity) return false;
+      if (findingStatus !== "all" && finding.status !== findingStatus) return false;
+      return true;
+    }),
+    [findingSearch.filtered, findingSeverity, findingStatus],
+  );
+  const findingSeverities = useMemo(() => Array.from(new Set(findings.map((finding) => finding.severity))).sort(), [findings]);
+  const findingStatuses = useMemo(() => Array.from(new Set(findings.map((finding) => finding.status))).sort(), [findings]);
+  const clearFindingFilters = () => {
+    findingSearch.clearQuery();
+    setFindingSeverity("all");
+    setFindingStatus("all");
+  };
 
   const parsedHistoryDepth = historyDepth.trim() === "" ? undefined : Number(historyDepth);
   const historyDepthValid = parsedHistoryDepth === undefined
@@ -1849,7 +2052,7 @@ function RepositoryDetailPage({
     <div className="page-stack">
       <section className="panel">
         <div className="repo-detail-head">
-          <button className="text-button" onClick={onBack}><ChevronRight size={14} style={{ transform: "rotate(180deg)" }} /> Back to repositories</button>
+          <button type="button" className="text-button" onClick={onBack}><ChevronRight size={14} style={{ transform: "rotate(180deg)" }} aria-hidden="true" /> Back to repositories</button>
           <div className="repo-detail-title">
             <span className="repo-icon"><FolderGit2 size={19} /></span>
             <div>
@@ -1858,7 +2061,7 @@ function RepositoryDetailPage({
             </div>
           </div>
           <div className="repo-detail-actions">
-            <button className="button secondary" onClick={onOpenGraph}>
+            <button type="button" className="button secondary" onClick={onOpenGraph}>
               <Network size={14} />
               Functionality graph
             </button>
@@ -1870,6 +2073,7 @@ function RepositoryDetailPage({
                 >
                   <span>History depth</span>
                   <input
+                    name="history_depth"
                     type="number"
                     min={0}
                     max={5000}
@@ -1879,24 +2083,28 @@ function RepositoryDetailPage({
                     placeholder={defaultHistoryDepth > 0 ? String(defaultHistoryDepth) : "Off"}
                     aria-label="Git history scan depth"
                     aria-invalid={!historyDepthValid}
+                    autoComplete="off"
+                    inputMode="numeric"
                   />
                 </label>
                 <button
+                  type="button"
                   className="button secondary"
                   onClick={() => onInDepthScan(requestedHistoryDepth)}
                   disabled={scanning || !githubConfigured || repository.archived || !historyDepthValid}
                   title="Deeper repository-only AI SAST scan with larger context and more verification steps"
                 >
                   <Bot size={14} />
-                  {scanning ? "Queuing..." : "In-depth scan"}
+                  {scanning ? "Queuing…" : "In-depth scan"}
                 </button>
                 <button
+                  type="button"
                   className="button"
                   onClick={() => onScan(requestedHistoryDepth)}
                   disabled={scanning || !githubConfigured || repository.archived || !historyDepthValid}
                 >
                   <Play size={14} />
-                  {scanning ? "Queuing..." : "Scan repository"}
+                  {scanning ? "Queuing…" : "Scan repository"}
                 </button>
                 {!historyDepthValid ? <span className="field-warning">History depth must be 0–5000</span> : null}
               </>
@@ -1907,28 +2115,30 @@ function RepositoryDetailPage({
           <MetricCard icon={ShieldAlert} label="Findings" value={detail?.findings ?? findings.length} tone="rose" />
           <MetricCard icon={Activity} label="Scans" value={detail?.scans ?? scanRuns.length} tone="amber" />
           <MetricCard icon={FileJson} label="SBOMs" value={detail?.sboms ?? 0} tone="cyan" />
-          <MetricCard icon={Lock} label="Enforcement" value={settings?.enforcement ? 1 : 0} tone="violet" />
+          <MetricCard icon={Lock} label="Enforcement" value={settings ? (settings.enforcement ? "On" : "Off") : "—"} tone="violet" />
         </div>
       </section>
 
       <section className="panel">
         <PanelHeading title="Repository policy" subtitle="Organization PR blocking policy applies by default. Enable the override below to use a different threshold for this repository." />
-        {error ? <div className="alert"><AlertTriangle size={16} /> {error}</div> : null}
+        {error ? <div className="alert" role="alert"><AlertTriangle size={16} /> {error}</div> : null}
         {settings ? (
           <>
-            <div className="form-grid">
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={settings.enforcement}
-                  disabled={!canAdmin}
-                  onChange={(event) => setSettings({ ...settings, enforcement: event.target.checked })}
-                />
-                Override organization blocking threshold for this repository
-              </label>
+            <label className="checkbox-row policy-checkbox">
+              <input
+                type="checkbox"
+                name="enforcement"
+                checked={settings.enforcement}
+                disabled={!canAdmin}
+                onChange={(event) => setSettings({ ...settings, enforcement: event.target.checked })}
+              />
+              Override organization blocking threshold for this repository
+            </label>
+            <div className="form-grid policy-fields">
               <label>
                 Repository blocking threshold
                 <select
+                  name="severity_threshold"
                   value={settings.severity_threshold}
                   disabled={!canAdmin}
                   onChange={(event) => setSettings({ ...settings, severity_threshold: event.target.value })}
@@ -1942,19 +2152,22 @@ function RepositoryDetailPage({
               <label>
                 Denied licenses
                 <input
+                  name="denied_licenses"
                   value={denied}
                   disabled={!canAdmin}
                   onChange={(event) => setDenied(event.target.value)}
                   placeholder="AGPL-3.0-only, GPL-3.0-only"
+                  autoComplete="off"
+                  spellCheck={false}
                 />
               </label>
             </div>
-            <p className="subtle">When the override is off, this repository inherits the organization blocking policy configured in Settings.</p>
+            <p className="subtle">When the override is off, this repository inherits the organization blocking policy configured in Settings. Denied licenses apply to this repository's license policy.</p>
             {canAdmin ? (
               <div className="form-actions">
-                <button className="button" onClick={() => void saveSettings()} disabled={saving}>
+                <button type="button" className="button" onClick={() => void saveSettings()} disabled={saving}>
                   <CheckCircle2 size={15} />
-                  {saving ? "Saving..." : "Save policy"}
+                  {saving ? "Saving…" : "Save policy"}
                 </button>
               </div>
             ) : (
@@ -1969,13 +2182,14 @@ function RepositoryDetailPage({
           title="Verification runner"
           subtitle="PurplePanther runs trusted baseline and candidate commands in ephemeral containers before opening a fix pull request."
         />
-        {verificationError ? <div className="alert"><AlertTriangle size={16} /> {verificationError}</div> : null}
+        {verificationError ? <div className="alert" role="alert"><AlertTriangle size={16} /> {verificationError}</div> : null}
         {verification ? (
           canAdmin ? (
             <>
               <label className="checkbox-row">
                 <input
                   type="checkbox"
+                  name="verification_enabled"
                   checked={verification.enabled}
                   onChange={(event) => setVerification({ ...verification, enabled: event.target.checked })}
                 />
@@ -1988,14 +2202,18 @@ function RepositoryDetailPage({
                       <label>
                         Project path
                         <input
+                          name={`verification_project_${index}_path`}
                           value={project.path}
                           placeholder=". or apps/web"
+                          autoComplete="off"
+                          spellCheck={false}
                           onChange={(event) => updateVerificationProject(index, { path: event.target.value })}
                         />
                       </label>
                       <label>
                         Runner
                         <select
+                          name={`verification_project_${index}_runner`}
                           value={project.runner}
                           onChange={(event) => updateVerificationProject(index, { runner: event.target.value })}
                         >
@@ -2009,14 +2227,18 @@ function RepositoryDetailPage({
                     <label>
                       Commands — one per line
                       <textarea
+                        name={`verification_project_${index}_commands`}
                         value={project.commands.join("\n")}
                         placeholder="python -m pytest -q"
+                        autoComplete="off"
+                        spellCheck={false}
                         onChange={(event) => updateVerificationProject(index, { commands: event.target.value.split("\n") })}
                       />
                     </label>
                     <label className="checkbox-row">
                       <input
                         type="checkbox"
+                        name={`verification_project_${index}_network`}
                         checked={!!project.network}
                         onChange={(event) => updateVerificationProject(index, { network: event.target.checked })}
                       />
@@ -2040,9 +2262,9 @@ function RepositoryDetailPage({
                 >
                   Add project
                 </button>
-                <button className="button" onClick={() => void saveVerification()} disabled={savingVerification}>
+                <button type="button" className="button" onClick={() => void saveVerification()} disabled={savingVerification}>
                   <CheckCircle2 size={15} />
-                  {savingVerification ? "Saving..." : "Save verification"}
+                  {savingVerification ? "Saving…" : "Save verification"}
                 </button>
               </div>
               <p className="subtle">
@@ -2066,7 +2288,7 @@ function RepositoryDetailPage({
         <PanelHeading
           title="Verification runs"
           subtitle="Recent baseline and candidate verification outcomes for this repository."
-          action={<span className="count-pill">{verificationRuns.length} runs</span>}
+          action={<span className="count-pill">{plural(verificationRuns.length, "run")}</span>}
         />
         <VerificationRunsTable runs={verificationRuns} />
       </section>
@@ -2075,7 +2297,7 @@ function RepositoryDetailPage({
         <PanelHeading
           title="Detected ecosystems"
           subtitle="Languages, package managers, projects, and manifests discovered during the latest repository scan."
-          action={profile ? <span className="count-pill">{profile.profile.projects?.length ?? 0} projects</span> : undefined}
+          action={profile ? <span className="count-pill">{plural(profile.profile.projects?.length ?? 0, "project")}</span> : undefined}
         />
         {!profile ? (
           <div className="readonly-banner"><Layers size={15} /> No discovery profile yet. Run a repository scan to profile languages, manifests, and projects.</div>
@@ -2114,13 +2336,54 @@ function RepositoryDetailPage({
       </section>
 
       <section className="panel">
-        <PanelHeading title="Findings" subtitle="Current findings for this repository." action={<span className="count-pill">{findings.length} findings</span>} />
-        <FindingsTable findings={findings.slice(0, 20)} onSelect={onSelectFinding} />
+        <PanelHeading
+          title="Findings"
+          subtitle="Current findings for this repository."
+          action={<span className="count-pill">{plural(findings.length, "finding")}</span>}
+        />
+        {findings.length === 0 ? (
+          <EmptyPanel icon={ShieldAlert} title="No findings yet" body="Run a repository scan to populate findings for this repository." />
+        ) : (
+          <>
+            <TableFilter
+              label="Filter repository findings"
+              name="repo_finding_filter"
+              query={findingSearch.query}
+              onQueryChange={findingSearch.setQuery}
+              total={findings.length}
+              filtered={filteredFindings.length}
+              onClear={clearFindingFilters}
+            >
+              <select name="repo_finding_severity" value={findingSeverity} onChange={(event) => setFindingSeverity(event.target.value)} aria-label="Finding severity">
+                <option value="all">All severities</option>
+                {findingSeverities.map((value) => <option key={value} value={value}>{value}</option>)}
+              </select>
+              <select name="repo_finding_status" value={findingStatus} onChange={(event) => setFindingStatus(event.target.value)} aria-label="Finding status">
+                <option value="all">All statuses</option>
+                {findingStatuses.map((value) => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}
+              </select>
+            </TableFilter>
+            {filteredFindings.length === 0 ? (
+              <TableEmptyState onClear={clearFindingFilters} body="Clear the finding filters to see every finding for this repository." />
+            ) : (
+              <>
+                <FindingsTable findings={filteredFindings.slice(0, 20)} onSelect={onSelectFinding} />
+                {filteredFindings.length > 20 ? (
+                  <p className="subtle table-limit-note">Showing the first 20 of {filteredFindings.length} matching findings.</p>
+                ) : null}
+              </>
+            )}
+          </>
+        )}
       </section>
 
       <section className="panel">
-        <PanelHeading title="Scan history" subtitle="Recent executions for this repository." />
-        <ScanTable scanRuns={scanRuns.slice(0, 10)} />
+        <PanelHeading
+          title="Scan history"
+          subtitle="Recent executions for this repository."
+          action={<span className="count-pill">{plural(scanRuns.length, "run")}</span>}
+        />
+        <ScanTable scanRuns={scanRuns} limit={10} />
       </section>
     </div>
   );
@@ -2178,15 +2441,22 @@ function RepositoriesPage({
     });
   }, [repositories, query, visibility, mapFilter, sort]);
 
+  const hasActiveFilters = query.trim() !== "" || visibility !== "all" || mapFilter !== "all";
+  const clearFilters = () => {
+    setQuery("");
+    setVisibility("all");
+    setMapFilter("all");
+  };
+
   return (
     <section className="panel">
       <PanelHeading
         title="Connected repositories"
         subtitle="Repository access is scoped by the GitHub App installation and API token."
         action={canAdmin ? (
-          <button className="button secondary" onClick={onSync} disabled={syncing || !githubConfigured}>
+          <button type="button" className="button secondary" onClick={onSync} disabled={syncing || !githubConfigured}>
             <RefreshCw size={14} className={syncing ? "spin" : ""} />
-            {syncing ? "Syncing..." : "Sync GitHub"}
+            {syncing ? "Syncing…" : "Sync GitHub"}
           </button>
         ) : undefined}
       />
@@ -2200,7 +2470,20 @@ function RepositoriesPage({
           <div className="filter-bar repo-filter-bar">
             <div className="search-box">
               <Search size={15} />
-              <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search repositories..." aria-label="Search repositories" />
+              <input
+                name="repository_search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Search repositories…"
+                aria-label="Search repositories"
+                autoComplete="off"
+                spellCheck={false}
+              />
+              {query ? (
+                <button type="button" className="search-clear" aria-label="Clear repository search" onClick={() => setQuery("")}>
+                  <X size={14} />
+                </button>
+              ) : null}
             </div>
             <select value={visibility} onChange={(event) => setVisibility(event.target.value)} aria-label="Visibility">
               <option value="all">Public & private</option>
@@ -2218,10 +2501,15 @@ function RepositoriesPage({
               <option value="risk">Sort: Open findings</option>
               <option value="updated">Sort: Recently mapped</option>
             </select>
-            <span className="count-pill">{filtered.length} of {repositories.length}</span>
+            <span className="count-pill" role="status" aria-live="polite">{filtered.length} of {repositories.length}</span>
           </div>
           {filtered.length === 0 ? (
-            <EmptyPanel icon={Search} title="No matching repositories" body="Clear the filters to see all connected repositories." />
+            <EmptyPanel
+              icon={Search}
+              title="No matching repositories"
+              body="Clear the filters to see all connected repositories."
+              action={hasActiveFilters ? <button type="button" className="button secondary" onClick={clearFilters}>Clear filters</button> : undefined}
+            />
           ) : (
             <div className="repo-grid">
               {filtered.map((repository) => {
@@ -2302,12 +2590,46 @@ function pullRequestReviewStatus(pr: PullRequestReview): { label: string; tone: 
 }
 
 function PullRequestsPage({ pullRequests }: { pullRequests: PullRequestReview[] }) {
+  const prSearch = useTableFilter(pullRequests, (pr) =>
+    searchableText(
+      pr.title,
+      pr.repository_name,
+      pr.number,
+      pr.author,
+      pullRequestReviewStatus(pr).label,
+      pr.draft ? "draft" : "",
+      pr.head_ref,
+      pr.head_revision,
+      pr.findings_count,
+      pr.critical_count,
+      pr.high_count,
+      pr.medium_count,
+      pr.low_count,
+      pr.informational_count,
+    ),
+  );
+  const [reviewFilter, setReviewFilter] = useState("all");
+  const reviewOptions = useMemo(
+    () => Array.from(new Set(pullRequests.map((pr) => pullRequestReviewStatus(pr).label))).sort(),
+    [pullRequests],
+  );
+  const filteredPullRequests = useMemo(
+    () => reviewFilter === "all"
+      ? prSearch.filtered
+      : prSearch.filtered.filter((pr) => pullRequestReviewStatus(pr).label === reviewFilter),
+    [prSearch.filtered, reviewFilter],
+  );
+  const clearFilters = () => {
+    prSearch.clearQuery();
+    setReviewFilter("all");
+  };
+
   return (
     <section className="panel">
       <PanelHeading
         title="Pull requests"
         subtitle="Open pull requests where PurplePanther has published a review comment."
-        action={<span className="count-pill">{pullRequests.length} open</span>}
+        action={<span className="count-pill">{plural(pullRequests.length, "open pull request")}</span>}
       />
       {pullRequests.length === 0 ? (
         <EmptyPanel
@@ -2316,6 +2638,24 @@ function PullRequestsPage({ pullRequests }: { pullRequests: PullRequestReview[] 
           body="When a pull request is opened in an onboarded repository, PurplePanther scans it and adds it here with links to the PR and its review comment."
         />
       ) : (
+        <>
+          <TableFilter
+            label="Filter pull requests"
+            name="pr_filter"
+            query={prSearch.query}
+            onQueryChange={prSearch.setQuery}
+            total={pullRequests.length}
+            filtered={filteredPullRequests.length}
+            onClear={clearFilters}
+          >
+            <select name="pr_review_filter" value={reviewFilter} onChange={(event) => setReviewFilter(event.target.value)} aria-label="Review status">
+              <option value="all">All review states</option>
+              {reviewOptions.map((option) => <option key={option} value={option}>{option}</option>)}
+            </select>
+          </TableFilter>
+          {filteredPullRequests.length === 0 ? (
+            <TableEmptyState onClear={clearFilters} body="Clear the pull request filters to see all open reviews." />
+          ) : (
         <div className="table-wrap">
           <table className="table">
             <thead>
@@ -2329,7 +2669,7 @@ function PullRequestsPage({ pullRequests }: { pullRequests: PullRequestReview[] 
               </tr>
             </thead>
             <tbody>
-              {pullRequests.map((pr) => {
+              {filteredPullRequests.map((pr) => {
                 const status = pullRequestReviewStatus(pr);
                 const severities = [
                   { key: "critical", label: "critical", count: pr.critical_count },
@@ -2354,7 +2694,7 @@ function PullRequestsPage({ pullRequests }: { pullRequests: PullRequestReview[] 
                         <span className={`badge status-${status.tone}`}>{status.label}</span>
                         {pr.draft ? <span className="chip chip-muted">Draft</span> : null}
                       </div>
-                      <div className="subtle">{pr.findings_count} finding(s)</div>
+                      <div className="subtle">{plural(pr.findings_count, "finding")}</div>
                     </td>
                     <td>
                       {severities.length > 0 ? (
@@ -2393,6 +2733,8 @@ function PullRequestsPage({ pullRequests }: { pullRequests: PullRequestReview[] 
             </tbody>
           </table>
         </div>
+          )}
+        </>
       )}
     </section>
   );
@@ -2458,8 +2800,13 @@ function FindingsPage({
       if (status !== "all") params.set("status", status);
       if (engine) params.set("engine", engine);
       const data = await api<FindingsPageResponse>(`/api/v1/findings?${params.toString()}`);
-      setRows(data.findings ?? []);
-      setTotal(data.pagination?.total ?? 0);
+      const nextRows = data.findings ?? [];
+      const nextTotal = data.pagination?.total ?? 0;
+      setRows(nextRows);
+      setTotal(nextTotal);
+      if (nextTotal > 0 && offset >= nextTotal) {
+        setOffset(Math.max(0, Math.floor((nextTotal - 1) / limit) * limit));
+      }
     } catch (cause) {
       setRows([]);
       setTotal(0);
@@ -2509,6 +2856,19 @@ function FindingsPage({
     setLimit(next);
     setOffset(0);
   };
+
+  const hasActiveFilters = query.trim() !== "" || severity !== "all" || status !== "all";
+  const clearFilters = () => {
+    updateQuery("");
+    setSeverity("all");
+    setStatus("all");
+    setOffset(0);
+    setSelected([]);
+  };
+  const pageCount = Math.max(1, Math.ceil(total / limit));
+  const currentPage = Math.min(pageCount, Math.floor(offset / limit) + 1);
+  const firstRow = total === 0 ? 0 : offset + 1;
+  const lastRow = Math.min(offset + rows.length, total);
 
   useEffect(() => {
     setSelected([]);
@@ -2563,15 +2923,30 @@ function FindingsPage({
   };
 
   return (
-    <section className="panel">
+    <section className="panel" aria-busy={loading}>
       <div className="list-topline" aria-label={title}>
         <span className="subtle">{description}</span>
-        <span className="count-pill">{loading ? "Loading..." : `${total} findings`}</span>
+        <span className="count-pill" role="status" aria-live="polite">
+          {loading ? "Loading findings…" : plural(total, "finding")}
+        </span>
       </div>
       <div className="filter-bar">
         <div className="search-box">
-          <Search size={15} />
-          <input value={query} onChange={(event) => updateQuery(event.target.value)} placeholder="Search title, path, CWE..." />
+          <Search size={15} aria-hidden="true" />
+          <input
+            name="finding_search"
+            value={query}
+            onChange={(event) => updateQuery(event.target.value)}
+            placeholder="Search title, path, or CWE…"
+            aria-label="Search findings"
+            autoComplete="off"
+            spellCheck={false}
+          />
+          {query ? (
+            <button type="button" className="search-clear" aria-label="Clear finding search" onClick={() => updateQuery("")}>
+              <X size={14} />
+            </button>
+          ) : null}
         </div>
         <select value={severity} onChange={(event) => updateSeverity(event.target.value)} aria-label="Severity">
           <option value="all">All severities</option>
@@ -2593,7 +2968,7 @@ function FindingsPage({
           <option value="reopened">Reopened</option>
         </select>
       </div>
-      {dataError ? <div className="alert"><AlertTriangle size={16} /> {dataError}</div> : null}
+      {dataError ? <div className="alert" role="alert"><AlertTriangle size={16} /> {dataError}</div> : null}
       {canTriage && selected.length > 0 ? (
         <div className="bulk-bar">
           <strong>{selected.length} selected on this page</strong>
@@ -2607,18 +2982,36 @@ function FindingsPage({
             <option value="remediated">Remediated</option>
             <option value="reopened">Reopened</option>
           </select>
-          <input value={bulkReason} onChange={(event) => setBulkReason(event.target.value)} placeholder="Reason" aria-label="Bulk reason" />
-          <input type="datetime-local" value={bulkExpiry} onChange={(event) => setBulkExpiry(event.target.value)} aria-label="Bulk expiry" />
-          <button className="button" onClick={() => void applyBulk()} disabled={bulkSaving || (requiresDetails && (!bulkReason.trim() || !bulkExpiryValid))}>
-            {bulkSaving ? "Applying..." : "Apply"}
+          <input
+            name="bulk_reason"
+            value={bulkReason}
+            onChange={(event) => setBulkReason(event.target.value)}
+            placeholder="Reason"
+            aria-label="Bulk reason"
+            autoComplete="off"
+          />
+          <input
+            name="bulk_expiry"
+            type="datetime-local"
+            value={bulkExpiry}
+            onChange={(event) => setBulkExpiry(event.target.value)}
+            aria-label="Bulk expiry"
+          />
+          <button type="button" className="button" onClick={() => void applyBulk()} disabled={bulkSaving || (requiresDetails && (!bulkReason.trim() || !bulkExpiryValid))}>
+            {bulkSaving ? "Applying…" : "Apply"}
           </button>
-          <button className="text-button" onClick={() => setSelected([])}>Clear</button>
+          <button type="button" className="text-button" onClick={() => setSelected([])}>Clear selection</button>
         </div>
       ) : null}
       {loading ? (
-        <div className="skeleton-block" />
+        <div className="skeleton-block" role="status" aria-label="Loading findings" />
       ) : rows.length === 0 ? (
-        <EmptyPanel icon={ShieldAlert} title="No matching findings" body="Adjust the filters or run a scan to populate this view." />
+        <EmptyPanel
+          icon={ShieldAlert}
+          title="No matching findings"
+          body={hasActiveFilters ? "Clear the current filters to see the full queue." : "Run a scan to populate this view."}
+          action={hasActiveFilters ? <button type="button" className="button secondary" onClick={clearFilters}>Clear filters</button> : undefined}
+        />
       ) : (
         <>
           <FindingsTable
@@ -2631,15 +3024,17 @@ function FindingsPage({
             allSelected={allSelected}
           />
           <div className="pagination">
-            <span>Showing {offset + 1}–{Math.min(offset + limit, total)} of {total}</span>
+            <span role="status" aria-live="polite">
+              Showing {firstRow}–{lastRow} of {total} · Page {currentPage} of {pageCount}
+            </span>
             <div className="pagination-actions">
               <select aria-label="Rows per page" value={limit} onChange={(event) => changeLimit(Number(event.target.value))}>
                 <option value={25}>25 rows</option>
                 <option value={50}>50 rows</option>
                 <option value={100}>100 rows</option>
               </select>
-              <button className="button secondary" disabled={offset === 0} onClick={() => changePage(offset - limit)}>Previous</button>
-              <button className="button secondary" disabled={offset + limit >= total} onClick={() => changePage(offset + limit)}>Next</button>
+              <button type="button" className="button secondary" disabled={offset === 0} onClick={() => changePage(offset - limit)}>Previous</button>
+              <button type="button" className="button secondary" disabled={offset + limit >= total} onClick={() => changePage(offset + limit)}>Next</button>
             </div>
           </div>
         </>
@@ -2669,7 +3064,7 @@ function FindingsTable({
 }) {
   return (
     <div className="table-wrap">
-      <table className={compact ? "table compact" : "table findings-table"}>
+      <table className={compact ? "table compact findings-compact" : "table findings-table"}>
         <thead>
           <tr>
             {selectable ? (
@@ -2679,19 +3074,18 @@ function FindingsTable({
             ) : null}
             <th>Severity</th>
             <th>Finding</th>
-            <th>Engine</th>
+            <th className={compact ? "col-engine" : undefined}>Engine</th>
             {compact ? null : <th>Location</th>}
             {compact ? null : <th>Confidence</th>}
             <th>Status</th>
-            <th>Last seen</th>
-            <th />
+            <th className={compact ? "col-seen" : undefined}>Last seen</th>
           </tr>
         </thead>
         <tbody>
           {findings.map((finding) => (
-            <tr key={finding.id} className="clickable" onClick={() => onSelect(finding.id)}>
+            <tr key={finding.id}>
               {selectable ? (
-                <td className="checkbox-cell" onClick={(event) => event.stopPropagation()}>
+                <td className="checkbox-cell">
                   <input
                     type="checkbox"
                     checked={selected.includes(finding.id)}
@@ -2705,21 +3099,18 @@ function FindingsTable({
                 <button
                   type="button"
                   className="finding-title row-link"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onSelect(finding.id);
-                  }}
+                  title={finding.title}
+                  onClick={() => onSelect(finding.id)}
                 >
                   {finding.title}
                 </button>
                 {finding.cwe ? <span className="mono subtle">{finding.cwe}</span> : null}
               </td>
-              <td><EngineBadge engine={finding.engine} /></td>
-              {compact ? null : <td className="mono">{location(finding)}</td>}
+              <td className={compact ? "col-engine" : undefined}><EngineBadge engine={finding.engine} /></td>
+              {compact ? null : <td className="mono location-cell">{location(finding)}</td>}
               {compact ? null : <td>{confidence(finding.confidence)}</td>}
               <td><StatusBadge value={finding.status} /></td>
-              <td className="subtle">{formatDate(finding.last_seen_at)}</td>
-              <td><ChevronRight size={15} className="row-chevron" /></td>
+              <td className={compact ? "subtle date-cell col-seen" : "subtle date-cell"}>{formatDate(finding.last_seen_at)}</td>
             </tr>
           ))}
         </tbody>
@@ -2729,86 +3120,215 @@ function FindingsTable({
 }
 
 function DependenciesPage({ dependencies }: { dependencies: Dependency[] }) {
+  const dependencySearch = useTableFilter(dependencies, (dependency) =>
+    searchableText(
+      dependency.ecosystem,
+      dependency.name,
+      dependency.version,
+      dependency.purl,
+      dependency.scope,
+      dependency.source_file,
+      dependency.direct ? "direct" : "transitive",
+    ),
+  );
+  const [ecosystem, setEcosystem] = useState("all");
+  const [scope, setScope] = useState("all");
+  const ecosystems = useMemo(() => Array.from(new Set(dependencies.map((dependency) => dependency.ecosystem))).sort(), [dependencies]);
+  const filtered = useMemo(
+    () => dependencySearch.filtered.filter((dependency) => {
+      if (ecosystem !== "all" && dependency.ecosystem !== ecosystem) return false;
+      if (scope === "direct" && !dependency.direct) return false;
+      if (scope === "transitive" && dependency.direct) return false;
+      return true;
+    }),
+    [dependencySearch.filtered, ecosystem, scope],
+  );
+  const clearFilters = () => {
+    dependencySearch.clearQuery();
+    setEcosystem("all");
+    setScope("all");
+  };
+
   return (
     <section className="panel">
-      <PanelHeading title="Dependency inventory" subtitle="Latest revision-scoped snapshot across supported ecosystems." action={<span className="count-pill">{dependencies.length} packages</span>} />
+      <PanelHeading title="Dependency inventory" subtitle="Latest revision-scoped snapshot across supported ecosystems." action={<span className="count-pill">{plural(dependencies.length, "package")}</span>} />
       {dependencies.length === 0 ? (
         <EmptyPanel icon={Boxes} title="No inventory yet" body="Run a scan to parse npm, Python, Go, or Cargo dependency files." />
       ) : (
-        <div className="table-wrap">
-          <table className="table">
-            <thead><tr><th>Ecosystem</th><th>Package</th><th>Version</th><th>Scope</th><th>Source</th><th>Type</th></tr></thead>
-            <tbody>
-              {dependencies.map((dependency) => (
-                <tr key={`${dependency.id}-${dependency.source_file}`}>
-                  <td><span className="chip chip-soft">{dependency.ecosystem}</span></td>
-                  <td className="mono">{dependency.name}</td>
-                  <td className="mono">{dependency.version}</td>
-                  <td>{dependency.scope}</td>
-                  <td className="mono subtle">{dependency.source_file || "—"}</td>
-                  <td>{dependency.direct ? "Direct" : "Transitive"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <>
+          <TableFilter
+            label="Filter dependencies"
+            name="dependency_filter"
+            query={dependencySearch.query}
+            onQueryChange={dependencySearch.setQuery}
+            total={dependencies.length}
+            filtered={filtered.length}
+            onClear={clearFilters}
+          >
+            <select name="dependency_ecosystem" value={ecosystem} onChange={(event) => setEcosystem(event.target.value)} aria-label="Ecosystem">
+              <option value="all">All ecosystems</option>
+              {ecosystems.map((value) => <option key={value} value={value}>{value}</option>)}
+            </select>
+            <select name="dependency_scope" value={scope} onChange={(event) => setScope(event.target.value)} aria-label="Dependency scope">
+              <option value="all">All scopes</option>
+              <option value="direct">Direct</option>
+              <option value="transitive">Transitive</option>
+            </select>
+          </TableFilter>
+          {filtered.length === 0 ? (
+            <TableEmptyState onClear={clearFilters} body="Clear the dependency filters to see the full inventory." />
+          ) : (
+            <div className="table-wrap">
+              <table className="table">
+                <thead><tr><th>Ecosystem</th><th>Package</th><th>Version</th><th>Scope</th><th>Source</th><th>Type</th></tr></thead>
+                <tbody>
+                  {filtered.map((dependency) => (
+                    <tr key={`${dependency.id}-${dependency.source_file}`}>
+                      <td><span className="chip chip-soft">{dependency.ecosystem}</span></td>
+                      <td className="mono">{dependency.name}</td>
+                      <td className="mono">{dependency.version}</td>
+                      <td>{dependency.scope}</td>
+                      <td className="mono subtle">{dependency.source_file || "—"}</td>
+                      <td>{dependency.direct ? "Direct" : "Transitive"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
       )}
     </section>
   );
 }
 
 function SBOMsPage({ sboms, repositories }: { sboms: SBOM[]; repositories: Repository[] }) {
-  const repoNames = new Map(repositories.map((repository) => [repository.id, repository.full_name]));
+  const repoNames = useMemo(() => new Map(repositories.map((repository) => [repository.id, repository.full_name])), [repositories]);
+  const sbomSearch = useTableFilter(sboms, (artifact) =>
+    searchableText(
+      artifact.format,
+      artifact.spec_version,
+      repoNames.get(artifact.repository_id),
+      artifact.repository_id,
+      formatBytes(artifact.size_bytes),
+      artifact.id,
+    ),
+  );
+  const [format, setFormat] = useState("all");
+  const formats = useMemo(() => Array.from(new Set(sboms.map((artifact) => artifact.format))).sort(), [sboms]);
+  const filtered = useMemo(
+    () => format === "all" ? sbomSearch.filtered : sbomSearch.filtered.filter((artifact) => artifact.format === format),
+    [format, sbomSearch.filtered],
+  );
+  const clearFilters = () => {
+    sbomSearch.clearQuery();
+    setFormat("all");
+  };
+
   return (
     <section className="panel">
-      <PanelHeading title="SBOM artifacts" subtitle="Bounded, revision-scoped CycloneDX and SPDX documents." action={<span className="count-pill">{sboms.length} artifacts</span>} />
+      <PanelHeading title="SBOM artifacts" subtitle="Bounded, revision-scoped CycloneDX and SPDX documents." action={<span className="count-pill">{plural(sboms.length, "artifact")}</span>} />
       {sboms.length === 0 ? (
         <EmptyPanel icon={FileJson} title="No SBOMs yet" body="Run a scan to generate CycloneDX 1.6 and SPDX 2.3 JSON." />
       ) : (
-        <div className="table-wrap">
-          <table className="table">
-            <thead><tr><th>Format</th><th>Spec</th><th>Repository</th><th>Size</th><th>Created</th><th>Download</th></tr></thead>
-            <tbody>
-              {sboms.map((artifact) => (
-                <tr key={artifact.id}>
-                  <td><span className="chip chip-soft">{artifact.format}</span></td>
-                  <td className="mono">{artifact.spec_version}</td>
-                  <td>{repoNames.get(artifact.repository_id) ?? artifact.repository_id.slice(0, 8)}</td>
-                  <td>{formatBytes(artifact.size_bytes)}</td>
-                  <td className="subtle">{formatDate(artifact.created_at)}</td>
-                  <td><a className="link" href={`/api/v1/sboms/${artifact.id}`}>Download JSON</a></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <>
+          <TableFilter
+            label="Filter SBOM artifacts"
+            name="sbom_filter"
+            query={sbomSearch.query}
+            onQueryChange={sbomSearch.setQuery}
+            total={sboms.length}
+            filtered={filtered.length}
+            onClear={clearFilters}
+          >
+            <select name="sbom_format" value={format} onChange={(event) => setFormat(event.target.value)} aria-label="SBOM format">
+              <option value="all">All formats</option>
+              {formats.map((value) => <option key={value} value={value}>{value}</option>)}
+            </select>
+          </TableFilter>
+          {filtered.length === 0 ? (
+            <TableEmptyState onClear={clearFilters} body="Clear the artifact filters to see all SBOMs." />
+          ) : (
+            <div className="table-wrap">
+              <table className="table">
+                <thead><tr><th>Format</th><th>Spec</th><th>Repository</th><th>Size</th><th>Created</th><th>Download</th></tr></thead>
+                <tbody>
+                  {filtered.map((artifact) => (
+                    <tr key={artifact.id}>
+                      <td><span className="chip chip-soft">{artifact.format}</span></td>
+                      <td className="mono">{artifact.spec_version}</td>
+                      <td>{repoNames.get(artifact.repository_id) ?? artifact.repository_id.slice(0, 8)}</td>
+                      <td>{formatBytes(artifact.size_bytes)}</td>
+                      <td className="subtle date-cell">{formatDate(artifact.created_at)}</td>
+                      <td><a className="link" href={`/api/v1/sboms/${artifact.id}`}>Download JSON</a></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
       )}
     </section>
   );
 }
 
 function LicensesPage({ licenses }: { licenses: LicenseFinding[] }) {
+  const licenseSearch = useTableFilter(licenses, (license) =>
+    searchableText(license.status, license.package, license.version, license.license, license.provenance),
+  );
+  const [status, setStatus] = useState("all");
+  const statuses = useMemo(() => Array.from(new Set(licenses.map((license) => license.status))).sort(), [licenses]);
+  const filtered = useMemo(
+    () => status === "all" ? licenseSearch.filtered : licenseSearch.filtered.filter((license) => license.status === status),
+    [licenseSearch.filtered, status],
+  );
+  const clearFilters = () => {
+    licenseSearch.clearQuery();
+    setStatus("all");
+  };
+
   return (
     <section className="panel">
-      <PanelHeading title="License policy" subtitle="Denied, missing, and allowed license evidence from the latest inventory." action={<span className="count-pill">{licenses.length} observations</span>} />
+      <PanelHeading title="License policy" subtitle="Denied, missing, and allowed license evidence from the latest inventory." action={<span className="count-pill">{plural(licenses.length, "observation")}</span>} />
       {licenses.length === 0 ? (
         <EmptyPanel icon={Scale} title="No license findings" body="Run a scan to evaluate declared and detected license metadata." />
       ) : (
-        <div className="table-wrap">
-          <table className="table">
-            <thead><tr><th>Status</th><th>Package</th><th>License</th><th>Provenance</th></tr></thead>
-            <tbody>
-              {licenses.map((license) => (
-                <tr key={license.id}>
-                  <td><StatusBadge value={license.status} /></td>
-                  <td className="mono">{license.package}@{license.version}</td>
-                  <td className="mono">{license.license || "—"}</td>
-                  <td>{license.provenance}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <>
+          <TableFilter
+            label="Filter license observations"
+            name="license_filter"
+            query={licenseSearch.query}
+            onQueryChange={licenseSearch.setQuery}
+            total={licenses.length}
+            filtered={filtered.length}
+            onClear={clearFilters}
+          >
+            <select name="license_status" value={status} onChange={(event) => setStatus(event.target.value)} aria-label="License status">
+              <option value="all">All statuses</option>
+              {statuses.map((value) => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}
+            </select>
+          </TableFilter>
+          {filtered.length === 0 ? (
+            <TableEmptyState onClear={clearFilters} body="Clear the license filters to see all observations." />
+          ) : (
+            <div className="table-wrap">
+              <table className="table">
+                <thead><tr><th>Status</th><th>Package</th><th>License</th><th>Provenance</th></tr></thead>
+                <tbody>
+                  {filtered.map((license) => (
+                    <tr key={license.id}>
+                      <td><StatusBadge value={license.status} /></td>
+                      <td className="mono">{license.package}@{license.version}</td>
+                      <td className="mono">{license.license || "—"}</td>
+                      <td>{license.provenance}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
       )}
     </section>
   );
@@ -2827,6 +3347,41 @@ function RemediationsPage({
 }) {
   const [requesting, setRequesting] = useState<string | null>(null);
   const [copying, setCopying] = useState<string | null>(null);
+  const [remediationStatus, setRemediationStatus] = useState("all");
+  const remediationSearch = useTableFilter(remediations, (remediation) =>
+    searchableText(
+      remediation.summary,
+      remediation.repository_name,
+      remediation.status,
+      remediation.pull_request_number,
+      remediation.branch_name,
+      remediation.findings_count,
+      remediation.fixed_count,
+      remediation.manual_count,
+      ...(remediation.items ?? []).flatMap((item) => [
+        item.engine,
+        item.severity,
+        item.title,
+        item.path,
+        item.status,
+        item.detail,
+      ]),
+    ),
+  );
+  const remediationStatuses = useMemo(
+    () => Array.from(new Set(remediations.map((remediation) => remediation.status))).sort(),
+    [remediations],
+  );
+  const filteredRemediations = useMemo(
+    () => remediationStatus === "all"
+      ? remediationSearch.filtered
+      : remediationSearch.filtered.filter((remediation) => remediation.status === remediationStatus),
+    [remediationSearch.filtered, remediationStatus],
+  );
+  const clearRemediationFilters = () => {
+    remediationSearch.clearQuery();
+    setRemediationStatus("all");
+  };
 
   const requestFix = async (id: string) => {
     if (!canMaintain) return;
@@ -2860,7 +3415,7 @@ function RemediationsPage({
       <PanelHeading
         title="Remediations"
         subtitle="Medium-or-higher findings get Fix now and Copy fix actions; fix pull requests and manual follow-up are recorded here."
-        action={<span className="count-pill">{remediations.length} records</span>}
+        action={<span className="count-pill">{plural(remediations.length, "record")}</span>}
       />
       {remediations.length === 0 ? (
         <EmptyPanel
@@ -2869,8 +3424,26 @@ function RemediationsPage({
           body="Pull request scans with medium-or-higher findings publish Fix now and Copy fix actions. Requesting a fix records the remediation and its fix pull request here."
         />
       ) : (
-        <div className="remediation-list">
-          {remediations.map((remediation, index) => (
+        <>
+          <TableFilter
+            label="Filter remediations"
+            name="remediation_filter"
+            query={remediationSearch.query}
+            onQueryChange={remediationSearch.setQuery}
+            total={remediations.length}
+            filtered={filteredRemediations.length}
+            onClear={clearRemediationFilters}
+          >
+            <select name="remediation_status" value={remediationStatus} onChange={(event) => setRemediationStatus(event.target.value)} aria-label="Remediation status">
+              <option value="all">All statuses</option>
+              {remediationStatuses.map((value) => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}
+            </select>
+          </TableFilter>
+          {filteredRemediations.length === 0 ? (
+            <TableEmptyState onClear={clearRemediationFilters} body="Clear the remediation filters to see all records." />
+          ) : (
+            <div className="remediation-list">
+              {filteredRemediations.map((remediation, index) => (
             <article className="remediation-card" key={remediation.id}>
               <div className="remediation-head">
                 <div>
@@ -2882,7 +3455,7 @@ function RemediationsPage({
                   </div>
                   <h3>{remediation.summary || `Remediation for PR #${remediation.pull_request_number ?? "?"}`}</h3>
                   <p className="subtle">
-                    {remediation.findings_count} finding(s) · {remediation.fixed_count} automated fix(es) · {remediation.manual_count} manual · updated {formatDate(remediation.updated_at)}
+                    {plural(remediation.findings_count, "finding")} · {plural(remediation.fixed_count, "automated fix", "automated fixes")} · {remediation.manual_count} manual · updated {formatDate(remediation.updated_at)}
                   </p>
                 </div>
                 <div className="topbar-actions">
@@ -2896,27 +3469,29 @@ function RemediationsPage({
                   ) : null}
                   {remediation.status === "offered" || remediation.status === "failed" ? (
                     <button
+                      type="button"
                       className="button secondary compact-button"
                       disabled={copying === remediation.id}
                       onClick={() => void copyFix(remediation.id)}
                     >
                       <Copy size={14} />
-                      {copying === remediation.id ? "Copying..." : "Copy fix"}
+                      {copying === remediation.id ? "Copying…" : "Copy fix"}
                     </button>
                   ) : null}
                   {canMaintain && (remediation.status === "offered" || remediation.status === "failed") ? (
                     <button
+                      type="button"
                       className="button compact-button"
                       disabled={requesting === remediation.id}
                       onClick={() => void requestFix(remediation.id)}
                     >
                       <Wrench size={14} />
-                      {requesting === remediation.id ? "Queueing..." : "Fix now"}
+                      {requesting === remediation.id ? "Queueing…" : "Fix now"}
                     </button>
                   ) : null}
                 </div>
               </div>
-              {remediation.error ? <div className="alert"><AlertTriangle size={15} /> {remediation.error}</div> : null}
+              {remediation.error ? <div className="alert" role="alert"><AlertTriangle size={15} /> {remediation.error}</div> : null}
               {remediation.verification ? (
                 <div className="badge-row">
                   <span className="subtle">Verification</span>
@@ -2929,39 +3504,89 @@ function RemediationsPage({
               ) : null}
               {remediation.items?.length ? (
                 <details className="remediation-items" open={index === 0}>
-                  <summary>View {remediation.items.length} finding(s) and automated outcomes</summary>
-                  <div className="table-wrap">
-                    <table className="table compact">
-                      <thead>
-                        <tr><th>Engine</th><th>Severity</th><th>Finding</th><th>Outcome</th><th>Detail</th></tr>
-                      </thead>
-                      <tbody>
-                        {remediation.items.map((item) => (
-                          <tr key={item.id}>
-                            <td><EngineBadge engine={item.engine} /></td>
-                            <td><SeverityBadge value={item.severity} /></td>
-                            <td>
-                              <div className="finding-title">{item.title}</div>
-                              <div className="subtle mono">{item.path ? `${item.path}${item.start_line ? `:${item.start_line}` : ""}` : "—"}</div>
-                            </td>
-                            <td><StatusBadge value={item.status} /></td>
-                            <td className="subtle">{item.detail || "—"}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                  <summary>View {plural(remediation.items.length, "finding")} and automated outcomes</summary>
+                  <RemediationItemsTable items={remediation.items} />
                 </details>
               ) : null}
             </article>
-          ))}
-        </div>
+              ))}
+            </div>
+          )}
+        </>
       )}
     </section>
   );
 }
 
+function RemediationItemsTable({ items }: { items: RemediationItem[] }) {
+  const itemSearch = useTableFilter(items, (item) =>
+    searchableText(item.engine, item.severity, item.title, item.path, item.start_line, item.status, item.detail),
+  );
+  return (
+    <>
+      <TableFilter
+        label="Filter remediation findings"
+        name={`remediation_item_filter_${items[0]?.id ?? "items"}`}
+        query={itemSearch.query}
+        onQueryChange={itemSearch.setQuery}
+        total={items.length}
+        filtered={itemSearch.filtered.length}
+        onClear={itemSearch.clearQuery}
+      />
+      {itemSearch.filtered.length === 0 ? (
+        <TableEmptyState onClear={itemSearch.clearQuery} body="Clear the finding filter to see every outcome in this remediation." />
+      ) : (
+        <div className="table-wrap">
+          <table className="table compact">
+            <thead>
+              <tr><th>Engine</th><th>Severity</th><th>Finding</th><th>Outcome</th><th>Detail</th></tr>
+            </thead>
+            <tbody>
+              {itemSearch.filtered.map((item) => (
+                <tr key={item.id}>
+                  <td><EngineBadge engine={item.engine} /></td>
+                  <td><SeverityBadge value={item.severity} /></td>
+                  <td>
+                    <div className="finding-title">{item.title}</div>
+                    <div className="subtle mono">{item.path ? `${item.path}${item.start_line ? `:${item.start_line}` : ""}` : "—"}</div>
+                  </td>
+                  <td><StatusBadge value={item.status} /></td>
+                  <td className="subtle">{item.detail || "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  );
+}
+
+function verificationRunTrigger(run: VerificationRun): string {
+  return run.trigger || (run.remediation_id ? "remediation" : "pull_request");
+}
+
+function verificationRunRevision(run: VerificationRun): string {
+  return run.base_revision || run.head_revision
+    ? `${(run.base_revision || "—").slice(0, 8)} → ${(run.head_revision || "—").slice(0, 8)}`
+    : run.scan_run_id ? `scan ${run.scan_run_id.slice(0, 8)}` : "—";
+}
+
 function VerificationRunsTable({ runs }: { runs: VerificationRun[] }) {
+  const runSearch = useTableFilter(runs, (run) =>
+    searchableText(run.status, verificationRunTrigger(run), verificationRunRevision(run), run.summary, run.id),
+  );
+  const [status, setStatus] = useState("all");
+  const statuses = useMemo(() => Array.from(new Set(runs.map((run) => run.status))).sort(), [runs]);
+  const filtered = useMemo(
+    () => status === "all" ? runSearch.filtered : runSearch.filtered.filter((run) => run.status === status),
+    [runSearch.filtered, status],
+  );
+  const clearFilters = () => {
+    runSearch.clearQuery();
+    setStatus("all");
+  };
+
   if (runs.length === 0) {
     return (
       <EmptyPanel
@@ -2972,28 +3597,42 @@ function VerificationRunsTable({ runs }: { runs: VerificationRun[] }) {
     );
   }
   return (
-    <div className="table-wrap">
-      <table className="table">
-        <thead><tr><th>Status</th><th>Trigger</th><th>Revision</th><th>Summary</th><th>Created</th></tr></thead>
-        <tbody>
-          {runs.map((run) => {
-            const trigger = run.trigger || (run.remediation_id ? "remediation" : "pull_request");
-            const revision = run.base_revision || run.head_revision
-              ? `${(run.base_revision || "—").slice(0, 8)} → ${(run.head_revision || "—").slice(0, 8)}`
-              : run.scan_run_id ? `scan ${run.scan_run_id.slice(0, 8)}` : "—";
-            return (
-              <tr key={run.id}>
-                <td><StatusBadge value={run.status} /></td>
-                <td>{trigger.replaceAll("_", " ")}</td>
-                <td className="mono subtle">{revision}</td>
-                <td className="subtle">{run.summary || "—"}</td>
-                <td className="subtle">{formatDate(run.created_at)}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+    <>
+      <TableFilter
+        label="Filter verification runs"
+        name="verification_run_filter"
+        query={runSearch.query}
+        onQueryChange={runSearch.setQuery}
+        total={runs.length}
+        filtered={filtered.length}
+        onClear={clearFilters}
+      >
+        <select name="verification_run_status" value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Verification status">
+          <option value="all">All statuses</option>
+          {statuses.map((value) => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}
+        </select>
+      </TableFilter>
+      {filtered.length === 0 ? (
+        <TableEmptyState onClear={clearFilters} body="Clear the verification filters to see all runs." />
+      ) : (
+        <div className="table-wrap">
+          <table className="table">
+            <thead><tr><th>Status</th><th>Trigger</th><th>Revision</th><th>Summary</th><th>Created</th></tr></thead>
+            <tbody>
+              {filtered.map((run) => (
+                <tr key={run.id}>
+                  <td><StatusBadge value={run.status} /></td>
+                  <td>{verificationRunTrigger(run).replaceAll("_", " ")}</td>
+                  <td className="mono subtle">{verificationRunRevision(run)}</td>
+                  <td className="subtle">{run.summary || "—"}</td>
+                  <td className="subtle date-cell">{formatDate(run.created_at)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -3001,21 +3640,21 @@ function ScansPage({ scanRuns, jobs, aiRuns, advisorySyncRuns, canMaintain }: { 
   return (
     <div className="page-stack">
       <section className="panel">
-        <PanelHeading title="Scan runs" subtitle="Revision, outcome, and publication lifecycle." action={<span className="count-pill">{scanRuns.length} runs</span>} />
+        <PanelHeading title="Scan runs" subtitle="Revision, outcome, and publication lifecycle." action={<span className="count-pill">{plural(scanRuns.length, "run")}</span>} />
         <ScanTable scanRuns={scanRuns} />
       </section>
       {canMaintain ? (
         <>
           <section className="panel">
-            <PanelHeading title="Worker jobs" subtitle="Leased PostgreSQL jobs with bounded retries and dead-lettering." action={<span className="count-pill">{jobs.length} jobs</span>} />
+            <PanelHeading title="Worker jobs" subtitle="Leased PostgreSQL jobs with bounded retries and dead-lettering." action={<span className="count-pill">{plural(jobs.length, "job")}</span>} />
             <JobsTable jobs={jobs} />
           </section>
           <section className="panel">
-            <PanelHeading title="Advisory sync" subtitle="OSV querybatch advisory generations and offline OSV database downloads." action={<span className="count-pill">{advisorySyncRuns.length} runs</span>} />
+            <PanelHeading title="Advisory sync" subtitle="OSV querybatch advisory generations and offline OSV database downloads." action={<span className="count-pill">{plural(advisorySyncRuns.length, "run")}</span>} />
             <AdvisorySyncTable runs={advisorySyncRuns} />
           </section>
           <section className="panel">
-            <PanelHeading title="Model usage" subtitle="Pinned provider, model, skill, token usage, and estimated cost per AI run." action={<span className="count-pill">{aiRuns.length} runs</span>} />
+            <PanelHeading title="Model usage" subtitle="Pinned provider, model, skill, token usage, and estimated cost per AI run." action={<span className="count-pill">{plural(aiRuns.length, "run")}</span>} />
             <AIRunsTable runs={aiRuns} />
           </section>
         </>
@@ -3049,6 +3688,20 @@ function advisorySyncStatsText(stats?: AdvisorySyncStats): string {
 }
 
 function AdvisorySyncTable({ runs }: { runs: AdvisorySyncRun[] }) {
+  const syncSearch = useTableFilter(runs, (run) =>
+    searchableText(run.source, run.generation, run.status, advisorySyncStatsText(run.stats), run.error, run.id),
+  );
+  const [status, setStatus] = useState("all");
+  const statuses = useMemo(() => Array.from(new Set(runs.map((run) => run.status))).sort(), [runs]);
+  const filtered = useMemo(
+    () => status === "all" ? syncSearch.filtered : syncSearch.filtered.filter((run) => run.status === status),
+    [syncSearch.filtered, status],
+  );
+  const clearFilters = () => {
+    syncSearch.clearQuery();
+    setStatus("all");
+  };
+
   if (runs.length === 0) {
     return (
       <EmptyPanel
@@ -3059,114 +3712,293 @@ function AdvisorySyncTable({ runs }: { runs: AdvisorySyncRun[] }) {
     );
   }
   return (
-    <div className="table-wrap">
-      <table className="table">
-        <thead><tr><th>Source</th><th>Generation</th><th>Status</th><th>Stats</th><th>Error</th><th>Started</th><th>Finished</th></tr></thead>
-        <tbody>
-          {runs.map((run) => (
-            <tr key={run.id}>
-              <td className="mono">{run.source || "osv"}</td>
-              <td className="mono subtle">{run.generation || "—"}</td>
-              <td><StatusBadge value={run.status} /></td>
-              <td className="subtle">{advisorySyncStatsText(run.stats)}</td>
-              <td className="subtle">{run.error || "—"}</td>
-              <td className="subtle">{formatDate(run.started_at)}</td>
-              <td className="subtle">{run.finished_at ? formatDate(run.finished_at) : "—"}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <>
+      <TableFilter
+        label="Filter advisory sync runs"
+        name="advisory_sync_filter"
+        query={syncSearch.query}
+        onQueryChange={syncSearch.setQuery}
+        total={runs.length}
+        filtered={filtered.length}
+        onClear={clearFilters}
+      >
+        <select name="advisory_sync_status" value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Advisory sync status">
+          <option value="all">All statuses</option>
+          {statuses.map((value) => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}
+        </select>
+      </TableFilter>
+      {filtered.length === 0 ? (
+        <TableEmptyState onClear={clearFilters} body="Clear the advisory sync filters to see all runs." />
+      ) : (
+        <div className="table-wrap">
+          <table className="table">
+            <thead><tr><th>Source</th><th>Generation</th><th>Status</th><th>Stats</th><th>Error</th><th>Started</th><th>Finished</th></tr></thead>
+            <tbody>
+              {filtered.map((run) => (
+                <tr key={run.id}>
+                  <td className="mono">{run.source || "osv"}</td>
+                  <td className="mono subtle">{run.generation || "—"}</td>
+                  <td><StatusBadge value={run.status} /></td>
+                  <td className="subtle">{advisorySyncStatsText(run.stats)}</td>
+                  <td className="subtle">{run.error || "—"}</td>
+                  <td className="subtle date-cell">{formatDate(run.started_at)}</td>
+                  <td className="subtle date-cell">{run.finished_at ? formatDate(run.finished_at) : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
   );
 }
 
 function AIRunsTable({ runs }: { runs: AIRun[] }) {
+  const runSearch = useTableFilter(runs, (run) =>
+    searchableText(run.provider, run.model, run.skill, run.status, run.prompt_version, run.input_tokens, run.output_tokens, run.cost_usd, run.id),
+  );
+  const [status, setStatus] = useState("all");
+  const statuses = useMemo(() => Array.from(new Set(runs.map((run) => run.status))).sort(), [runs]);
+  const filtered = useMemo(
+    () => status === "all" ? runSearch.filtered : runSearch.filtered.filter((run) => run.status === status),
+    [runSearch.filtered, status],
+  );
+  const clearFilters = () => {
+    runSearch.clearQuery();
+    setStatus("all");
+  };
+
   if (runs.length === 0) {
     return <EmptyPanel icon={Bot} title="No model runs" body="AI SAST runs appear here when a model is configured or the demo mock executes." />;
   }
   return (
-    <div className="table-wrap">
-      <table className="table">
-        <thead><tr><th>Model</th><th>Skill</th><th>Status</th><th>Input</th><th>Output</th><th>Cost</th><th>Started</th></tr></thead>
-        <tbody>
-          {runs.map((run) => (
-            <tr key={run.id}>
-              <td className="mono">{run.provider}/{run.model}</td>
-              <td>{run.skill}</td>
-              <td><StatusBadge value={run.status} /></td>
-              <td>{run.input_tokens.toLocaleString()}</td>
-              <td>{run.output_tokens.toLocaleString()}</td>
-              <td>{run.cost_usd ? `$${run.cost_usd.toFixed(4)}` : "—"}</td>
-              <td className="subtle">{formatDate(run.started_at)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <>
+      <TableFilter
+        label="Filter model runs"
+        name="ai_run_filter"
+        query={runSearch.query}
+        onQueryChange={runSearch.setQuery}
+        total={runs.length}
+        filtered={filtered.length}
+        onClear={clearFilters}
+      >
+        <select name="ai_run_status" value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Model run status">
+          <option value="all">All statuses</option>
+          {statuses.map((value) => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}
+        </select>
+      </TableFilter>
+      {filtered.length === 0 ? (
+        <TableEmptyState onClear={clearFilters} body="Clear the model-run filters to see all runs." />
+      ) : (
+        <div className="table-wrap">
+          <table className="table">
+            <thead><tr><th>Model</th><th>Skill</th><th>Status</th><th>Input</th><th>Output</th><th>Cost</th><th>Started</th></tr></thead>
+            <tbody>
+              {filtered.map((run) => (
+                <tr key={run.id}>
+                  <td className="mono">{run.provider}/{run.model}</td>
+                  <td>{run.skill}</td>
+                  <td><StatusBadge value={run.status} /></td>
+                  <td>{run.input_tokens.toLocaleString()}</td>
+                  <td>{run.output_tokens.toLocaleString()}</td>
+                  <td>{run.cost_usd ? `$${run.cost_usd.toFixed(4)}` : "—"}</td>
+                  <td className="subtle date-cell">{formatDate(run.started_at)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
   );
 }
 
-function ScanTable({ scanRuns }: { scanRuns: ScanRun[] }) {
+function ScanTable({ scanRuns, compact = false, limit }: { scanRuns: ScanRun[]; compact?: boolean; limit?: number }) {
+  const scanSearch = useTableFilter(scanRuns, (run) =>
+    searchableText(run.kind, run.status, run.outcome, run.head_revision, run.id, duration(run.started_at, run.finished_at)),
+  );
+  const [status, setStatus] = useState("all");
+  const [kind, setKind] = useState("all");
+  const statuses = useMemo(() => Array.from(new Set(scanRuns.map((run) => run.status))).sort(), [scanRuns]);
+  const kinds = useMemo(() => Array.from(new Set(scanRuns.map((run) => run.kind))).sort(), [scanRuns]);
+  const filtered = useMemo(
+    () => scanSearch.filtered.filter((run) => {
+      if (status !== "all" && run.status !== status) return false;
+      if (kind !== "all" && run.kind !== kind) return false;
+      return true;
+    }),
+    [kind, scanSearch.filtered, status],
+  );
+  const clearFilters = () => {
+    scanSearch.clearQuery();
+    setStatus("all");
+    setKind("all");
+  };
+  const visibleRuns = compact ? scanRuns : limit ? filtered.slice(0, limit) : filtered;
+
   if (scanRuns.length === 0) {
     return <EmptyPanel icon={Activity} title="No scans yet" body="Run a demo scan or open a pull request through the GitHub App." />;
   }
   return (
-    <div className="table-wrap">
-      <table className="table">
-        <thead><tr><th>Kind</th><th>Status</th><th>Outcome</th><th>Revision</th><th>Duration</th><th>Created</th></tr></thead>
-        <tbody>
-          {scanRuns.map((run) => (
-            <tr key={run.id}>
-              <td className="mono">{run.kind}</td>
-              <td><StatusBadge value={run.status} /></td>
-              <td>{run.outcome || "—"}</td>
-              <td className="mono">{run.head_revision ? run.head_revision.slice(0, 12) : "—"}</td>
-              <td>{duration(run.started_at, run.finished_at)}</td>
-              <td className="subtle">{formatDate(run.created_at)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <>
+      {!compact ? (
+        <TableFilter
+          label="Filter scan runs"
+          name="scan_run_filter"
+          query={scanSearch.query}
+          onQueryChange={scanSearch.setQuery}
+          total={scanRuns.length}
+          filtered={filtered.length}
+          onClear={clearFilters}
+        >
+          <select name="scan_run_status" value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Scan status">
+            <option value="all">All statuses</option>
+            {statuses.map((value) => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}
+          </select>
+          <select name="scan_run_kind" value={kind} onChange={(event) => setKind(event.target.value)} aria-label="Scan kind">
+            <option value="all">All kinds</option>
+            {kinds.map((value) => <option key={value} value={value}>{value}</option>)}
+          </select>
+        </TableFilter>
+      ) : null}
+      {!compact && filtered.length === 0 ? (
+        <TableEmptyState onClear={clearFilters} body="Clear the scan filters to see all runs." />
+      ) : (
+        <>
+          <div className="table-wrap">
+            <table className={compact ? "table compact scan-compact" : "table"}>
+              <thead>
+                <tr>
+                  <th>Kind</th>
+                  <th>Status</th>
+                  <th>Outcome</th>
+                  {compact ? (
+                    <th className="col-created">Created</th>
+                  ) : (
+                    <>
+                      <th>Revision</th>
+                      <th>Duration</th>
+                      <th>Created</th>
+                    </>
+                  )}
+                </tr>
+              </thead>
+              <tbody>
+                {visibleRuns.map((run) => (
+                  <tr key={run.id}>
+                    <td className="mono">{run.kind}</td>
+                    <td><StatusBadge value={run.status} /></td>
+                    <td>{run.outcome || "—"}</td>
+                    {compact ? (
+                      <td className="subtle date-cell col-created">{formatDate(run.created_at)}</td>
+                    ) : (
+                      <>
+                        <td className="mono">{run.head_revision ? run.head_revision.slice(0, 12) : "—"}</td>
+                        <td>{duration(run.started_at, run.finished_at)}</td>
+                        <td className="subtle date-cell">{formatDate(run.created_at)}</td>
+                      </>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {!compact && limit && filtered.length > limit ? (
+            <p className="subtle table-limit-note">Showing the first {limit} of {filtered.length} matching runs.</p>
+          ) : null}
+        </>
+      )}
+    </>
   );
 }
 
 function JobsTable({ jobs }: { jobs: Job[] }) {
+  const jobSearch = useTableFilter(jobs, (job) =>
+    searchableText(job.id, job.kind, job.status, job.attempts, job.max_attempts),
+  );
+  const [status, setStatus] = useState("all");
+  const statuses = useMemo(() => Array.from(new Set(jobs.map((job) => job.status))).sort(), [jobs]);
+  const filtered = useMemo(
+    () => status === "all" ? jobSearch.filtered : jobSearch.filtered.filter((job) => job.status === status),
+    [jobSearch.filtered, status],
+  );
+  const clearFilters = () => {
+    jobSearch.clearQuery();
+    setStatus("all");
+  };
+
   if (jobs.length === 0) {
     return <EmptyPanel icon={Database} title="No jobs yet" body="Worker leases and retries will appear here." />;
   }
   return (
-    <div className="table-wrap">
-      <table className="table">
-        <thead><tr><th>Job</th><th>Kind</th><th>Status</th><th>Attempts</th><th>Created</th><th>Finished</th></tr></thead>
-        <tbody>
-          {jobs.map((job) => (
-            <tr key={job.id}>
-              <td className="mono">{job.id.slice(0, 8)}</td>
-              <td className="mono">{job.kind}</td>
-              <td><StatusBadge value={job.status} /></td>
-              <td>{job.attempts}/{job.max_attempts}</td>
-              <td className="subtle">{formatDate(job.created_at)}</td>
-              <td className="subtle">{job.finished_at ? formatDate(job.finished_at) : "—"}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <>
+      <TableFilter
+        label="Filter worker jobs"
+        name="worker_job_filter"
+        query={jobSearch.query}
+        onQueryChange={jobSearch.setQuery}
+        total={jobs.length}
+        filtered={filtered.length}
+        onClear={clearFilters}
+      >
+        <select name="worker_job_status" value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Job status">
+          <option value="all">All statuses</option>
+          {statuses.map((value) => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}
+        </select>
+      </TableFilter>
+      {filtered.length === 0 ? (
+        <TableEmptyState onClear={clearFilters} body="Clear the job filters to see all worker jobs." />
+      ) : (
+        <div className="table-wrap">
+          <table className="table">
+            <thead><tr><th>Job</th><th>Kind</th><th>Status</th><th>Attempts</th><th>Created</th><th>Finished</th></tr></thead>
+            <tbody>
+              {filtered.map((job) => (
+                <tr key={job.id}>
+                  <td className="mono">{job.id.slice(0, 8)}</td>
+                  <td className="mono">{job.kind}</td>
+                  <td><StatusBadge value={job.status} /></td>
+                  <td>{job.attempts}/{job.max_attempts}</td>
+                  <td className="subtle date-cell">{formatDate(job.created_at)}</td>
+                  <td className="subtle date-cell">{job.finished_at ? formatDate(job.finished_at) : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
   );
 }
 
 function AuditPage({ events }: { events: AuditEvent[] }) {
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
+  const auditSearch = useTableFilter(events, (event) =>
+    searchableText(event.action, event.actor, event.target, event.id, event.metadata ? JSON.stringify(event.metadata) : ""),
+  );
+  const clearFilters = () => auditSearch.clearQuery();
+
   const exportCSV = async () => {
-    const response = await fetch("/api/v1/audit-events/export", { credentials: "same-origin" });
-    if (!response.ok) return;
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "purplepanther-audit.csv";
-    link.click();
-    URL.revokeObjectURL(url);
+    setExporting(true);
+    setExportError("");
+    try {
+      const response = await fetch("/api/v1/audit-events/export", { credentials: "same-origin" });
+      if (!response.ok) throw new Error(`Export failed with status ${response.status}`);
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "purplepanther-audit.csv";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (cause) {
+      setExportError(cause instanceof Error ? cause.message : "Unable to export audit log");
+    } finally {
+      setExporting(false);
+    }
   };
   return (
     <section className="panel">
@@ -3175,26 +4007,47 @@ function AuditPage({ events }: { events: AuditEvent[] }) {
         subtitle="Immutable decisions recorded by the API."
         action={
           <div className="topbar-actions">
-            <span className="count-pill">{events.length} events</span>
-            <button className="button secondary" onClick={() => void exportCSV()}>Export CSV</button>
+            <span className="count-pill">{plural(events.length, "event")}</span>
+            <button type="button" className="button secondary" onClick={() => void exportCSV()} disabled={exporting || events.length === 0}>
+              {exporting ? "Exporting…" : "Export CSV"}
+            </button>
           </div>
         }
       />
+      {exportError ? <div className="alert" role="alert"><AlertTriangle size={16} /> {exportError}</div> : null}
       {events.length === 0 ? (
         <EmptyPanel icon={ScrollText} title="No audit events yet" body="Triage a finding defensively or change access to populate the log." />
       ) : (
-        <div className="audit-list">
-          {events.map((event) => (
-            <div className="audit-row" key={event.id}>
-              <span className="audit-icon"><ScrollText size={15} /></span>
-              <div>
-                <strong>{event.action}</strong>
-                <small>{event.actor} · {event.target || "workspace"} · {formatDate(event.created_at)}</small>
-              </div>
-              {event.metadata ? <code>{JSON.stringify(event.metadata)}</code> : null}
+        <>
+          <TableFilter
+            label="Filter audit events"
+            name="audit_filter"
+            query={auditSearch.query}
+            onQueryChange={auditSearch.setQuery}
+            total={events.length}
+            filtered={auditSearch.filtered.length}
+            onClear={clearFilters}
+          />
+          {auditSearch.filtered.length === 0 ? (
+            <TableEmptyState onClear={clearFilters} body="Clear the audit filter to see all recorded events." />
+          ) : (
+            <div className="audit-list">
+              {auditSearch.filtered.map((event) => {
+                const metadata = event.metadata ? JSON.stringify(event.metadata) : "";
+                return (
+                  <div className="audit-row" key={event.id}>
+                    <span className="audit-icon" aria-hidden="true"><ScrollText size={15} /></span>
+                    <div>
+                      <strong>{event.action}</strong>
+                      <small>{event.actor} · {event.target || "workspace"} · {formatDate(event.created_at)}</small>
+                    </div>
+                    {metadata ? <code title={metadata}>{metadata}</code> : null}
+                  </div>
+                );
+              })}
             </div>
-          ))}
-        </div>
+          )}
+        </>
       )}
     </section>
   );
@@ -3222,6 +4075,25 @@ function UsersPage({
   const [saving, setSaving] = useState(false);
   const [resetUser, setResetUser] = useState<UserSummary | null>(null);
   const [newPassword, setNewPassword] = useState("");
+  const [userRoleFilter, setUserRoleFilter] = useState("all");
+  const [userStatusFilter, setUserStatusFilter] = useState("all");
+  const userSearch = useTableFilter(users, (user) =>
+    searchableText(user.username, user.display_name, user.email, user.role, user.disabled ? "disabled" : "active"),
+  );
+  const filteredUsers = useMemo(
+    () => userSearch.filtered.filter((user) => {
+      if (userRoleFilter !== "all" && user.role !== userRoleFilter) return false;
+      if (userStatusFilter === "active" && user.disabled) return false;
+      if (userStatusFilter === "disabled" && !user.disabled) return false;
+      return true;
+    }),
+    [userRoleFilter, userSearch.filtered, userStatusFilter],
+  );
+  const clearUserFilters = () => {
+    userSearch.clearQuery();
+    setUserRoleFilter("all");
+    setUserStatusFilter("all");
+  };
 
   if (!canAdmin) {
     return <div className="readonly-banner"><Lock size={15} /> User management requires the admin role.</div>;
@@ -3305,113 +4177,146 @@ function UsersPage({
         <div className="form-grid">
           <label>
             Username
-            <input value={username} onChange={(event) => setUsername(event.target.value)} placeholder="alex" />
+            <input name="username" value={username} onChange={(event) => setUsername(event.target.value)} placeholder="alex" autoComplete="off" autoCapitalize="none" spellCheck={false} />
           </label>
           <label>
             Display name
-            <input value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="Alex Chen" />
+            <input name="display_name" value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="Alex Chen" autoComplete="name" />
           </label>
           <label>
             Email
-            <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="alex@example.com" />
+            <input name="email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="alex@example.com" autoComplete="email" spellCheck={false} />
           </label>
           <label>
             Initial password
-            <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="At least 10 characters" />
+            <input name="password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="At least 10 characters" autoComplete="new-password" />
           </label>
           <label>
             Role
-            <select value={role} onChange={(event) => setRole(event.target.value as Role)}>
+            <select name="role" value={role} onChange={(event) => setRole(event.target.value as Role)}>
               <option value="viewer">Viewer</option>
               <option value="maintainer">Maintainer</option>
               <option value="admin">Admin</option>
             </select>
           </label>
         </div>
-        {error ? <div className="alert"><AlertTriangle size={16} /> {error}</div> : null}
+        {error ? <div className="alert" role="alert"><AlertTriangle size={16} /> {error}</div> : null}
         <div className="form-actions">
-          <button className="button" onClick={() => void createUser()} disabled={saving || !username.trim() || !password}>
+          <button type="button" className="button" onClick={() => void createUser()} disabled={saving || !username.trim() || !password}>
             <Users size={15} />
-            {saving ? "Creating..." : "Create user"}
+            {saving ? "Creating…" : "Create user"}
           </button>
         </div>
       </section>
 
       <section className="panel">
-        <PanelHeading title="Workspace users" subtitle="Role changes and removals take effect immediately." action={<span className="count-pill">{users.length} users</span>} />
+        <PanelHeading title="Workspace users" subtitle="Role changes and removals take effect immediately." action={<span className="count-pill">{plural(users.length, "user")}</span>} />
         {users.length === 0 ? (
           <EmptyPanel icon={Users} title="No users" body="The bootstrap administrator should be the first account." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead><tr><th>User</th><th>Role</th><th>Created</th><th>Last login</th><th>Status</th><th /></tr></thead>
-              <tbody>
-                {users.map((user) => (
-                  <tr key={user.id}>
-                    <td>
-                      <div className="user-cell">
-                        <span className="avatar small">{user.username.slice(0, 1).toUpperCase()}</span>
-                        <div>
-                          <strong>{user.display_name || user.username}</strong>
-                          <small>{user.username}{user.email ? ` · ${user.email}` : ""}</small>
-                        </div>
-                      </div>
-                    </td>
-                    <td>
-                      <select
-                        value={user.role}
-                        onChange={(event) => void updateRole(user, event.target.value as Role)}
-                        disabled={principal?.id === user.id}
-                        aria-label={`Role for ${user.username}`}
-                      >
-                        <option value="viewer">Viewer</option>
-                        <option value="maintainer">Maintainer</option>
-                        <option value="admin">Admin</option>
-                      </select>
-                    </td>
-                    <td className="subtle">{formatDate(user.created_at)}</td>
-                    <td className="subtle">{user.last_login_at ? formatDate(user.last_login_at) : "Never"}</td>
-                    <td>{user.disabled ? <span className="chip chip-muted">Disabled</span> : <span className="chip chip-success">Active</span>}</td>
-                    <td>
-                      <div className="row-actions">
-                        <button className="text-button" onClick={() => { setResetUser(user); setNewPassword(""); }}>Reset password</button>
-                        <button
-                          className="icon-button danger"
-                          title={principal?.id === user.id ? "You cannot remove your own account" : "Remove user"}
-                          disabled={principal?.id === user.id}
-                          onClick={() => void removeUser(user)}
-                        >
-                          <Trash2 size={15} />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <>
+            <TableFilter
+              label="Filter workspace users"
+              name="user_filter"
+              query={userSearch.query}
+              onQueryChange={userSearch.setQuery}
+              total={users.length}
+              filtered={filteredUsers.length}
+              onClear={clearUserFilters}
+            >
+              <select name="user_role_filter" value={userRoleFilter} onChange={(event) => setUserRoleFilter(event.target.value)} aria-label="User role">
+                <option value="all">All roles</option>
+                <option value="admin">Admin</option>
+                <option value="maintainer">Maintainer</option>
+                <option value="viewer">Viewer</option>
+              </select>
+              <select name="user_status_filter" value={userStatusFilter} onChange={(event) => setUserStatusFilter(event.target.value)} aria-label="User status">
+                <option value="all">All statuses</option>
+                <option value="active">Active</option>
+                <option value="disabled">Disabled</option>
+              </select>
+            </TableFilter>
+            {filteredUsers.length === 0 ? (
+              <TableEmptyState onClear={clearUserFilters} body="Clear the user filters to see every workspace user." />
+            ) : (
+              <div className="table-wrap">
+                <table className="table">
+                  <thead><tr><th>User</th><th>Role</th><th>Created</th><th>Last login</th><th>Status</th><th /></tr></thead>
+                  <tbody>
+                    {filteredUsers.map((user) => (
+                      <tr key={user.id}>
+                        <td>
+                          <div className="user-cell">
+                            <span className="avatar small">{user.username.slice(0, 1).toUpperCase()}</span>
+                            <div>
+                              <strong>{user.display_name || user.username}</strong>
+                              <small>{user.username}{user.email ? ` · ${user.email}` : ""}</small>
+                            </div>
+                          </div>
+                        </td>
+                        <td>
+                          <select
+                            name={`role_${user.id}`}
+                            value={user.role}
+                            onChange={(event) => void updateRole(user, event.target.value as Role)}
+                            disabled={principal?.id === user.id}
+                            aria-label={`Role for ${user.username}`}
+                          >
+                            <option value="viewer">Viewer</option>
+                            <option value="maintainer">Maintainer</option>
+                            <option value="admin">Admin</option>
+                          </select>
+                        </td>
+                        <td className="subtle date-cell">{formatDate(user.created_at)}</td>
+                        <td className="subtle date-cell">{user.last_login_at ? formatDate(user.last_login_at) : "Never"}</td>
+                        <td>{user.disabled ? <span className="chip chip-muted">Disabled</span> : <span className="chip chip-success">Active</span>}</td>
+                        <td>
+                          <div className="row-actions">
+                            <button type="button" className="text-button" onClick={() => { setResetUser(user); setNewPassword(""); }}>Reset password</button>
+                            <button
+                              type="button"
+                              className="icon-button danger"
+                              title={principal?.id === user.id ? "You cannot remove your own account" : "Remove user"}
+                              aria-label={principal?.id === user.id ? "You cannot remove your own account" : `Remove ${user.username}`}
+                              disabled={principal?.id === user.id}
+                              onClick={() => void removeUser(user)}
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
         )}
       </section>
 
       {resetUser ? (
-        <div className="modal-backdrop" onClick={() => setResetUser(null)}>
-          <div className="modal" onClick={(event) => event.stopPropagation()}>
-            <div className="modal-heading">
-              <div>
-                <h2>Reset password</h2>
-                <p>{resetUser.username} will be signed out of all sessions.</p>
-              </div>
-              <button className="icon-button" onClick={() => setResetUser(null)}><X size={16} /></button>
-            </div>
-            <label>
-              New password
-              <input type="password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} placeholder="At least 10 characters" autoFocus />
-            </label>
-            <div className="form-actions">
-              <button className="button" onClick={() => void resetPassword()} disabled={newPassword.length < 10}>Reset password</button>
-            </div>
+        <ModalDialog
+          titleId="reset-password-title"
+          title="Reset password"
+          description={`${resetUser.username} will be signed out of all sessions.`}
+          onClose={() => setResetUser(null)}
+        >
+          <label>
+            New password
+            <input
+              name="new_password"
+              type="password"
+              value={newPassword}
+              onChange={(event) => setNewPassword(event.target.value)}
+              placeholder="At least 10 characters"
+              autoComplete="new-password"
+            />
+          </label>
+          <div className="form-actions">
+            <button type="button" className="button" onClick={() => void resetPassword()} disabled={newPassword.length < 10}>Reset password</button>
           </div>
-        </div>
+        </ModalDialog>
       ) : null}
     </div>
   );
@@ -3438,6 +4343,34 @@ function TokensPage({
   const [created, setCreated] = useState<CreatedToken | null>(null);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [tokenRoleFilter, setTokenRoleFilter] = useState("all");
+  const [tokenStatusFilter, setTokenStatusFilter] = useState("all");
+  const tokenSearch = useTableFilter(tokens, (token) =>
+    searchableText(
+      token.name,
+      token.role,
+      token.repositories == null
+        ? "all repositories"
+        : token.repositories.length === 0
+          ? "no repositories"
+          : plural(token.repositories.length, "repository", "repositories"),
+      token.revoked_at ? "revoked" : "active",
+    ),
+  );
+  const filteredTokens = useMemo(
+    () => tokenSearch.filtered.filter((token) => {
+      if (tokenRoleFilter !== "all" && token.role !== tokenRoleFilter) return false;
+      if (tokenStatusFilter === "active" && token.revoked_at) return false;
+      if (tokenStatusFilter === "revoked" && !token.revoked_at) return false;
+      return true;
+    }),
+    [tokenRoleFilter, tokenSearch.filtered, tokenStatusFilter],
+  );
+  const clearTokenFilters = () => {
+    tokenSearch.clearQuery();
+    setTokenRoleFilter("all");
+    setTokenStatusFilter("all");
+  };
 
   if (!canAdmin) {
     return <div className="readonly-banner"><Lock size={15} /> API token management requires the admin role.</div>;
@@ -3486,11 +4419,11 @@ function TokensPage({
         <div className="form-grid">
           <label>
             Name
-            <input value={name} onChange={(event) => setName(event.target.value)} placeholder="ci-security-check" />
+            <input name="token_name" value={name} onChange={(event) => setName(event.target.value)} placeholder="ci-security-check" autoComplete="off" spellCheck={false} />
           </label>
           <label>
             Role
-            <select value={role} onChange={(event) => setRole(event.target.value as Role)}>
+            <select name="token_role" value={role} onChange={(event) => setRole(event.target.value as Role)}>
               <option value="viewer">Viewer</option>
               <option value="maintainer">Maintainer</option>
               <option value="admin">Admin</option>
@@ -3498,11 +4431,11 @@ function TokensPage({
           </label>
           <label>
             Expiry (hours)
-            <input type="number" min="1" value={expires} onChange={(event) => setExpires(event.target.value)} />
+            <input name="token_expiry" type="number" min="1" value={expires} onChange={(event) => setExpires(event.target.value)} inputMode="numeric" />
           </label>
         </div>
         <label className="checkbox-row">
-          <input type="checkbox" checked={allRepositories} onChange={(event) => setAllRepositories(event.target.checked)} />
+          <input type="checkbox" name="token_all_repositories" checked={allRepositories} onChange={(event) => setAllRepositories(event.target.checked)} />
           All repositories
         </label>
         {!allRepositories ? (
@@ -3512,6 +4445,7 @@ function TokensPage({
               <label className="checkbox-row" key={repository.id}>
                 <input
                   type="checkbox"
+                  name={`token_repository_${repository.id}`}
                   checked={selectedRepositories.includes(repository.id)}
                   onChange={(event) => {
                     setSelectedRepositories((current) =>
@@ -3524,74 +4458,101 @@ function TokensPage({
             ))}
           </div>
         ) : null}
-        {error ? <div className="alert"><AlertTriangle size={16} /> {error}</div> : null}
+        {error ? <div className="alert" role="alert"><AlertTriangle size={16} /> {error}</div> : null}
         <div className="form-actions">
-          <button className="button" onClick={() => void createToken()} disabled={saving || !name.trim()}>
+          <button type="button" className="button" onClick={() => void createToken()} disabled={saving || !name.trim()}>
             <KeyRound size={15} />
-            {saving ? "Creating..." : "Create token"}
+            {saving ? "Creating…" : "Create token"}
           </button>
         </div>
       </section>
 
       <section className="panel">
-        <PanelHeading title="Active tokens" subtitle="Hashed at rest; last use is tracked for operational visibility." action={<span className="count-pill">{tokens.length} tokens</span>} />
+        <PanelHeading title="Active tokens" subtitle="Hashed at rest; last use is tracked for operational visibility." action={<span className="count-pill">{plural(tokens.length, "token")}</span>} />
         {tokens.length === 0 ? (
           <EmptyPanel icon={KeyRound} title="No API tokens" body="Create a viewer token to test read-only access." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead><tr><th>Name</th><th>Role</th><th>Scope</th><th>Created</th><th>Last used</th><th>Expires</th><th>Status</th><th /></tr></thead>
-              <tbody>
-                {tokens.map((token) => (
-                  <tr key={token.id}>
-                    <td>{token.name}</td>
-                    <td><RoleBadge role={token.role} /></td>
-                    <td>{token.repositories == null ? "All repositories" : token.repositories.length === 0 ? "No repositories" : `${token.repositories.length} repositories`}</td>
-                    <td className="subtle">{formatDate(token.created_at)}</td>
-                    <td className="subtle">{token.last_used_at ? formatDate(token.last_used_at) : "Never"}</td>
-                    <td className="subtle">{token.expires_at ? formatDate(token.expires_at) : "Never"}</td>
-                    <td>{token.revoked_at ? <span className="chip chip-muted">Revoked</span> : <span className="chip chip-success">Active</span>}</td>
-                    <td>
-                      {!token.revoked_at ? (
-                        <button className="icon-button danger" title="Revoke" onClick={() => void revoke(token.id)}>
-                          <Trash2 size={15} />
-                        </button>
-                      ) : null}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <>
+            <TableFilter
+              label="Filter API tokens"
+              name="token_filter"
+              query={tokenSearch.query}
+              onQueryChange={tokenSearch.setQuery}
+              total={tokens.length}
+              filtered={filteredTokens.length}
+              onClear={clearTokenFilters}
+            >
+              <select name="token_role_filter" value={tokenRoleFilter} onChange={(event) => setTokenRoleFilter(event.target.value)} aria-label="Token role">
+                <option value="all">All roles</option>
+                <option value="admin">Admin</option>
+                <option value="maintainer">Maintainer</option>
+                <option value="viewer">Viewer</option>
+              </select>
+              <select name="token_status_filter" value={tokenStatusFilter} onChange={(event) => setTokenStatusFilter(event.target.value)} aria-label="Token status">
+                <option value="all">All statuses</option>
+                <option value="active">Active</option>
+                <option value="revoked">Revoked</option>
+              </select>
+            </TableFilter>
+            {filteredTokens.length === 0 ? (
+              <TableEmptyState onClear={clearTokenFilters} body="Clear the token filters to see every API token." />
+            ) : (
+              <div className="table-wrap">
+                <table className="table">
+                  <thead><tr><th>Name</th><th>Role</th><th>Scope</th><th>Created</th><th>Last used</th><th>Expires</th><th>Status</th><th /></tr></thead>
+                  <tbody>
+                    {filteredTokens.map((token) => (
+                      <tr key={token.id}>
+                        <td>{token.name}</td>
+                        <td><RoleBadge role={token.role} /></td>
+                        <td>{token.repositories == null ? "All repositories" : token.repositories.length === 0 ? "No repositories" : plural(token.repositories.length, "repository", "repositories")}</td>
+                        <td className="subtle date-cell">{formatDate(token.created_at)}</td>
+                        <td className="subtle date-cell">{token.last_used_at ? formatDate(token.last_used_at) : "Never"}</td>
+                        <td className="subtle date-cell">{token.expires_at ? formatDate(token.expires_at) : "Never"}</td>
+                        <td>{token.revoked_at ? <span className="chip chip-muted">Revoked</span> : <span className="chip chip-success">Active</span>}</td>
+                        <td>
+                          {!token.revoked_at ? (
+                            <button type="button" className="icon-button danger" title="Revoke" aria-label={`Revoke token ${token.name}`} onClick={() => void revoke(token.id)}>
+                              <Trash2 size={15} />
+                            </button>
+                          ) : null}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
         )}
       </section>
 
       {created ? (
-        <div className="modal-backdrop" onClick={() => setCreated(null)}>
-          <div className="modal" onClick={(event) => event.stopPropagation()}>
-            <div className="modal-heading">
-              <div>
-                <h2>Token created</h2>
-                <p>Copy it now. It cannot be retrieved again.</p>
-              </div>
-              <button className="icon-button" onClick={() => setCreated(null)}><X size={16} /></button>
-            </div>
-            <div className="token-value">
-              <code>{created.token}</code>
-              <button
-                className="icon-button"
-                title="Copy token"
-                onClick={() => {
-                  void navigator.clipboard.writeText(created.token);
-                  notify("Token copied");
-                }}
-              >
-                <Copy size={16} />
-              </button>
-            </div>
-            <p className="subtle">{created.role} · {created.repositories == null ? "all repositories" : `${created.repositories.length} repositories`}</p>
+        <ModalDialog
+          titleId="created-token-title"
+          title="Token created"
+          description="Copy it now. It cannot be retrieved again."
+          onClose={() => setCreated(null)}
+        >
+          <div className="token-value">
+            <code translate="no">{created.token}</code>
+            <button
+              type="button"
+              className="icon-button"
+              title="Copy token"
+              aria-label="Copy token"
+              data-autofocus
+              onClick={() => {
+                void navigator.clipboard.writeText(created.token)
+                  .then(() => notify("Token copied"))
+                  .catch(() => notify("Unable to copy token"));
+              }}
+            >
+              <Copy size={16} />
+            </button>
           </div>
-        </div>
+          <p className="subtle">{created.role} · {created.repositories == null ? "all repositories" : plural(created.repositories.length, "repository", "repositories")}</p>
+        </ModalDialog>
       ) : null}
     </div>
   );
@@ -3613,6 +4574,19 @@ function EcosystemsPage() {
   const [data, setData] = useState<EcosystemResponse | null>(null);
   const [error, setError] = useState("");
   const [kind, setKind] = useState("all");
+  const adapters = useMemo(() => data?.adapters ?? [], [data]);
+  const adapterSearch = useTableFilter(adapters, (adapter) =>
+    searchableText(
+      adapter.name,
+      adapter.ecosystem,
+      adapter.description,
+      adapter.kind,
+      kindLabel(adapter.kind),
+      adapter.status,
+      adapter.support_level,
+      ...(adapter.capabilities ?? []),
+    ),
+  );
 
   useEffect(() => {
     let active = true;
@@ -3627,7 +4601,11 @@ function EcosystemsPage() {
   }
   const levels = new Map(data.levels.map((item) => [item.level, item.name]));
   const kinds = Array.from(new Set(data.adapters.map((adapter) => adapter.kind))).sort();
-  const filtered = kind === "all" ? data.adapters : data.adapters.filter((adapter) => adapter.kind === kind);
+  const filtered = adapterSearch.filtered.filter((adapter) => kind === "all" || adapter.kind === kind);
+  const clearFilters = () => {
+    adapterSearch.clearQuery();
+    setKind("all");
+  };
 
   return (
     <div className="page-stack">
@@ -3635,9 +4613,9 @@ function EcosystemsPage() {
         <PanelHeading
           title="Adapter registry"
           subtitle="Capability maturity is reported honestly. Planned adapters are catalogued, not advertised as remediation-ready."
-          action={<span className="count-pill">{data.adapters.length} adapters</span>}
+          action={<span className="count-pill">{plural(data.adapters.length, "adapter")}</span>}
         />
-        {error ? <div className="alert"><AlertTriangle size={16} /> {error}</div> : null}
+        {error ? <div className="alert" role="alert"><AlertTriangle size={16} /> {error}</div> : null}
         <div className="detail-grid">
           <Detail label="Package managers" value={String(data.summary.package_manager ?? 0)} />
           <Detail label="Languages" value={String(data.summary.language ?? 0)} />
@@ -3653,12 +4631,23 @@ function EcosystemsPage() {
           title="Support matrix"
           subtitle="Level 1 detects, Level 2 adds inventory and advisory intelligence, and Levels 3–5 cover planning, remediation execution, and verified remediation."
         />
-        <div className="filter-bar">
-          <select value={kind} onChange={(event) => setKind(event.target.value)} aria-label="Adapter kind">
+        <TableFilter
+          label="Filter adapters"
+          name="ecosystem_filter"
+          query={adapterSearch.query}
+          onQueryChange={adapterSearch.setQuery}
+          total={data.adapters.length}
+          filtered={filtered.length}
+          onClear={clearFilters}
+        >
+          <select name="adapter_kind" value={kind} onChange={(event) => setKind(event.target.value)} aria-label="Adapter kind">
             <option value="all">All adapter types</option>
             {kinds.map((value) => <option key={value} value={value}>{kindLabel(value)}</option>)}
           </select>
-        </div>
+        </TableFilter>
+        {filtered.length === 0 ? (
+          <TableEmptyState onClear={clearFilters} body="Clear the adapter filters to see the full support matrix." />
+        ) : (
         <div className="table-wrap">
           <table className="table">
             <thead>
@@ -3692,6 +4681,7 @@ function EcosystemsPage() {
             </tbody>
           </table>
         </div>
+        )}
       </section>
     </div>
   );
@@ -3796,7 +4786,7 @@ function GuidancePage({
         <div className="guidance-scope">
           <label>
             Editing
-            <select value={scope} onChange={(event) => setScope(event.target.value)}>
+            <select name="guidance_scope" value={scope} onChange={(event) => setScope(event.target.value)}>
               <option value="">Organization defaults</option>
               {repositories.map((repository) => (
                 <option key={repository.id} value={repository.id}>{repository.full_name}</option>
@@ -3826,7 +4816,7 @@ function GuidancePage({
             </span>
           }
         />
-        {error ? <div className="alert"><AlertTriangle size={16} /> {error}</div> : null}
+        {error ? <div className="alert" role="alert"><AlertTriangle size={16} /> {error}</div> : null}
         {loading ? <div className="skeleton-block" /> : (
           <>
             {!editable ? (
@@ -3836,6 +4826,7 @@ function GuidancePage({
               <label>
                 Review focus
                 <select
+                  name="review_focus"
                   value={draft.review_focus}
                   disabled={!editable}
                   onChange={(event) => setDraft({ ...draft, review_focus: event.target.value })}
@@ -3862,9 +4853,11 @@ function GuidancePage({
               <label className="guidance-wide">
                 Review instructions
                 <textarea
+                  name="review_instructions"
                   rows={7}
                   value={draft.review_instructions}
                   disabled={!editable}
+                  autoComplete="off"
                   onChange={(event) => setDraft({ ...draft, review_instructions: event.target.value })}
                   placeholder="Example: This service is internet-facing. Prioritize authorization, tenant isolation, SSRF, injection, and unsafe file access. Treat admin-only code as lower risk unless it crosses a trust boundary."
                 />
@@ -3873,9 +4866,11 @@ function GuidancePage({
               <label className="guidance-wide">
                 Ignore and false-positive guidance
                 <textarea
+                  name="ignore_instructions"
                   rows={6}
                   value={draft.ignore_instructions}
                   disabled={!editable}
+                  autoComplete="off"
                   onChange={(event) => setDraft({ ...draft, ignore_instructions: event.target.value })}
                   placeholder="Example: Do not report the synthetic canary in demo/. Ignore test fixtures and generated clients. Redis is private and not attacker-controlled. Do not report missing rate limits on internal admin endpoints."
                 />
@@ -3884,11 +4879,14 @@ function GuidancePage({
               <label className="guidance-wide">
                 Ignored paths
                 <textarea
+                  name="ignored_paths"
                   rows={4}
                   value={pathsText}
                   disabled={!editable}
                   onChange={(event) => setPathsText(event.target.value)}
                   placeholder={"testdata/**\n**/*_test.go\n**/generated/**\nvendor/**"}
+                  autoComplete="off"
+                  spellCheck={false}
                 />
                 <div className="path-chips">
                   <button type="button" className="chip-button" disabled={!editable} onClick={() => appendPaths(["**/testdata/**", "**/fixtures/**", "**/*_test.go"])}>Add test paths</button>
@@ -3900,9 +4898,9 @@ function GuidancePage({
             </div>
             {editable ? (
               <div className="form-actions">
-                <button className="button" onClick={() => void save()} disabled={saving}>
+                <button type="button" className="button" onClick={() => void save()} disabled={saving}>
                   <CheckCircle2 size={15} />
-                  {saving ? "Saving..." : "Save guidance"}
+                  {saving ? "Saving…" : "Save guidance"}
                 </button>
               </div>
             ) : null}
@@ -4148,7 +5146,7 @@ function SettingsPage({
           title="AI model provider"
           subtitle="Choose a provider, load its model catalog, and keep the API key encrypted at rest."
         />
-        {modelError ? <div className="alert"><AlertTriangle size={16} /> {modelError}</div> : null}
+        {modelError ? <div className="alert" role="alert"><AlertTriangle size={16} /> {modelError}</div> : null}
         {!canAdmin ? (
           <>
             <div className="detail-grid">
@@ -4163,13 +5161,12 @@ function SettingsPage({
           <div className="skeleton-block" />
         ) : (
           <>
-            <div className="provider-grid" role="radiogroup" aria-label="Model provider">
+            <div className="provider-grid" role="group" aria-label="Model provider">
               {PROVIDER_PRESETS.map((item) => (
                 <button
                   key={item.id}
                   type="button"
-                  role="radio"
-                  aria-checked={model.provider === item.id}
+                  aria-pressed={model.provider === item.id}
                   aria-label={`${item.label} ${item.kind}`}
                   className={model.provider === item.id ? "provider-card selected" : "provider-card"}
                   onClick={() => selectProvider(item)}
@@ -4195,6 +5192,7 @@ function SettingsPage({
             <label className="checkbox-row">
               <input
                 type="checkbox"
+                name="ai_enabled"
                 checked={model.enabled}
                 onChange={(event) => setModel({ ...model, enabled: event.target.checked })}
               />
@@ -4205,6 +5203,7 @@ function SettingsPage({
               <label>
                 Base URL
                 <input
+                  name="ai_base_url"
                   value={model.base_url}
                   onChange={(event) => setModel({ ...model, base_url: event.target.value })}
                   placeholder={preset.baseUrl || "https://your-gateway.example.com/v1"}
@@ -4216,6 +5215,7 @@ function SettingsPage({
                 API key {preset.keyRequired ? "(required)" : "(optional)"}
                 <div className="input-with-button">
                   <input
+                    name="ai_api_key"
                     type={showKey ? "text" : "password"}
                     value={apiKey}
                     onChange={(event) => setAPIKey(event.target.value)}
@@ -4244,6 +5244,7 @@ function SettingsPage({
                 Model
                 <div className="input-with-button">
                   <input
+                    name="ai_model"
                     list="provider-model-options"
                     value={model.model}
                     onChange={(event) => setModel({ ...model, model: event.target.value })}
@@ -4258,7 +5259,7 @@ function SettingsPage({
                     disabled={loadingModels || !canLoadModels}
                   >
                     <RefreshCw size={14} className={loadingModels ? "spin" : ""} />
-                    {loadingModels ? "Loading" : "Load models"}
+                    {loadingModels ? "Loading…" : "Load models"}
                   </button>
                 </div>
                 <datalist id="provider-model-options">
@@ -4267,7 +5268,7 @@ function SettingsPage({
                   ))}
                 </datalist>
                 {modelStatus ? (
-                  <small className={modelStatusError ? "field-warning" : "field-success"}>{modelStatus}</small>
+                  <small className={modelStatusError ? "field-warning" : "field-success"} role={modelStatusError ? "alert" : "status"} aria-live="polite">{modelStatus}</small>
                 ) : (
                   <small>Load the live catalog, or type a model id directly.</small>
                 )}
@@ -4278,6 +5279,7 @@ function SettingsPage({
               <label className="checkbox-row">
                 <input
                   type="checkbox"
+                  name="clear_api_key"
                   checked={clearKey}
                   onChange={(event) => setClearKey(event.target.checked)}
                 />
@@ -4289,9 +5291,9 @@ function SettingsPage({
               Environment variables are used only when organization-managed AI is disabled.
             </p>
             <div className="form-actions">
-              <button className="button" onClick={() => void saveModel()} disabled={saving || !canSaveModel}>
+              <button type="button" className="button" onClick={() => void saveModel()} disabled={saving || !canSaveModel}>
                 <CheckCircle2 size={15} />
-                {saving ? "Saving..." : "Save model settings"}
+                {saving ? "Saving…" : "Save model settings"}
               </button>
             </div>
           </>
@@ -4300,13 +5302,13 @@ function SettingsPage({
 
       <section className="panel">
         <PanelHeading title="PR blocking policy" subtitle="Choose when PurplePanther checks fail and block pull request merges." />
-        {blockingError ? <div className="alert"><AlertTriangle size={16} /> {blockingError}</div> : null}
+        {blockingError ? <div className="alert" role="alert"><AlertTriangle size={16} /> {blockingError}</div> : null}
         {canAdmin ? (
           <>
             <div className="form-grid">
               <label>
                 Block pull requests when findings are at or above
-                <select value={blockSeverity} onChange={(event) => setBlockSeverity(event.target.value)}>
+                <select name="block_severity" value={blockSeverity} onChange={(event) => setBlockSeverity(event.target.value)}>
                   <option value="off">Advisory only — never block</option>
                   <option value="critical">Critical</option>
                   <option value="high">High and critical</option>
@@ -4318,6 +5320,7 @@ function SettingsPage({
             <label className="checkbox-row policy-checkbox">
               <input
                 type="checkbox"
+                name="block_ai_sast"
                 checked={blockAiSast}
                 disabled={blockSeverity === "off"}
                 onChange={(event) => setBlockAiSast(event.target.checked)}
@@ -4330,9 +5333,9 @@ function SettingsPage({
               {settings?.ai_check_name ?? "PurplePanther AI SAST"}.
             </p>
             <div className="form-actions">
-              <button className="button" onClick={() => void saveBlockingPolicy()} disabled={savingBlocking}>
+              <button type="button" className="button" onClick={() => void saveBlockingPolicy()} disabled={savingBlocking}>
                 <CheckCircle2 size={15} />
-                {savingBlocking ? "Saving..." : "Save blocking policy"}
+                {savingBlocking ? "Saving…" : "Save blocking policy"}
               </button>
             </div>
           </>
@@ -4370,6 +5373,94 @@ function SettingsPage({
   );
 }
 
+function ModalDialog({
+  titleId,
+  title,
+  description,
+  onClose,
+  children,
+}: {
+  titleId: string;
+  title: string;
+  description?: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const previousFocus = useRef<HTMLElement | null>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+
+  useEffect(() => {
+    previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const dialog = dialogRef.current;
+    const initialFocus = dialog?.querySelector<HTMLElement>("[data-autofocus]")
+      ?? dialog?.querySelector<HTMLElement>("input:not([disabled]), textarea:not([disabled]), select:not([disabled])")
+      ?? dialog?.querySelector<HTMLElement>("button:not([disabled])")
+      ?? dialog;
+    initialFocus?.focus();
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeRef.current();
+        return;
+      }
+      if (event.key !== "Tab" || !dialog) return;
+      const focusable = Array.from(dialog.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      )).filter((node) => node.offsetParent !== null);
+      if (focusable.length === 0) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.body.style.overflow = previousOverflow;
+      previousFocus.current?.focus();
+    };
+  }, []);
+
+  return (
+    <div className="modal-backdrop" onClick={() => closeRef.current()}>
+      <div
+        ref={dialogRef}
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="modal-heading">
+          <div>
+            <h2 id={titleId}>{title}</h2>
+            {description ? <p>{description}</p> : null}
+          </div>
+          <button type="button" className="icon-button" aria-label="Close dialog" onClick={() => closeRef.current()}>
+            <X size={16} />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 function FindingDrawer({
   id,
   canTriage,
@@ -4394,6 +5485,8 @@ function FindingDrawer({
   const [savingSeverity, setSavingSeverity] = useState(false);
   const drawerRef = useRef<HTMLElement | null>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
 
   const applyDetail = useCallback((data: FindingDetail) => {
     setDetail(data);
@@ -4416,17 +5509,13 @@ function FindingDrawer({
 
   useEffect(() => {
     previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     drawerRef.current?.focus();
-    return () => {
-      previousFocus.current?.focus();
-    };
-  }, []);
-
-  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        onClose();
+        closeRef.current();
         return;
       }
       if (event.key !== "Tab" || !drawerRef.current) return;
@@ -4435,11 +5524,12 @@ function FindingDrawer({
       )).filter((node) => node.offsetParent !== null);
       if (focusable.length === 0) {
         event.preventDefault();
+        drawerRef.current.focus();
         return;
       }
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === drawerRef.current)) {
         event.preventDefault();
         last.focus();
       } else if (!event.shiftKey && document.activeElement === last) {
@@ -4448,8 +5538,12 @@ function FindingDrawer({
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.body.style.overflow = previousOverflow;
+      previousFocus.current?.focus();
+    };
+  }, []);
 
   const save = async () => {
     setSaving(true);
@@ -4496,18 +5590,18 @@ function FindingDrawer({
   const expiryValid = !requiresExceptionDetails || (!!expiresAt && new Date(expiresAt).getTime() > Date.now());
 
   return (
-    <div className="drawer-backdrop" onClick={onClose}>
-      <aside ref={drawerRef} tabIndex={-1} className="drawer" role="dialog" aria-modal="true" aria-labelledby="finding-drawer-title" onClick={(event) => event.stopPropagation()}>
+    <div className="drawer-backdrop" onClick={() => closeRef.current()}>
+      <aside ref={drawerRef} tabIndex={-1} className="drawer" role="dialog" aria-modal="true" aria-labelledby="finding-drawer-title" aria-busy={!detail} onClick={(event) => event.stopPropagation()}>
         <div className="drawer-header">
           <div>
             <p className="eyebrow">Finding evidence</p>
-            <h2 id="finding-drawer-title">{detail?.title ?? "Loading..."}</h2>
+            <h2 id="finding-drawer-title">{detail?.title ?? "Loading…"}</h2>
           </div>
-          <button className="icon-button" onClick={onClose} aria-label="Close finding"><X size={17} /></button>
+          <button type="button" className="icon-button" onClick={() => closeRef.current()} aria-label="Close finding"><X size={17} /></button>
         </div>
 
-        {error ? <div className="alert"><AlertTriangle size={16} /> {error}</div> : null}
-        {!detail ? <div className="skeleton-block" /> : (
+        {error ? <div className="alert" role="alert"><AlertTriangle size={16} /> {error}</div> : null}
+        {!detail ? <div className="skeleton-block" role="status" aria-label="Loading finding evidence" /> : (
           <>
             <div className="badge-row">
               <SeverityBadge value={detail.severity} />
@@ -4528,10 +5622,10 @@ function FindingDrawer({
               )}
               {canTriage ? (
                 <>
-                  <div className="form-grid">
+                  <div className="form-grid severity-form">
                     <label>
                       Effective severity
-                      <select value={severityDraft} onChange={(event) => setSeverityDraft(event.target.value)}>
+                      <select name="severity" value={severityDraft} onChange={(event) => setSeverityDraft(event.target.value)}>
                         <option value="critical">Critical</option>
                         <option value="high">High</option>
                         <option value="medium">Medium</option>
@@ -4543,23 +5637,27 @@ function FindingDrawer({
                     <label>
                       Reason
                       <input
+                        name="severity_reason"
                         value={severityReason}
                         onChange={(event) => setSeverityReason(event.target.value)}
                         placeholder="Why is this severity more accurate?"
+                        autoComplete="off"
                       />
                     </label>
                   </div>
                   <div className="form-actions">
                     <button
+                      type="button"
                       className="button secondary"
                       onClick={() => void saveSeverity(severityDraft, severityReason)}
                       disabled={savingSeverity || !severityReason.trim()}
                     >
                       <ShieldAlert size={15} />
-                      {savingSeverity ? "Saving..." : "Adjust severity"}
+                      {savingSeverity ? "Saving…" : "Adjust severity"}
                     </button>
                     {detail.severity_adjusted ? (
                       <button
+                        type="button"
                         className="text-button"
                         onClick={() => void saveSeverity("detected", "")}
                         disabled={savingSeverity}
@@ -4600,7 +5698,7 @@ function FindingDrawer({
                 <div className="form-grid">
                   <label>
                     Status
-                    <select value={status} onChange={(event) => setStatus(event.target.value)}>
+                    <select name="triage_status" value={status} onChange={(event) => setStatus(event.target.value)}>
                       <option value="open">Open</option>
                       <option value="in_review">In review</option>
                       <option value="confirmed">Confirmed</option>
@@ -4613,7 +5711,7 @@ function FindingDrawer({
                   </label>
                   <label>
                     Expiry {requiresExceptionDetails ? "(required)" : "(optional)"}
-                    <input type="datetime-local" value={expiresAt} onChange={(event) => setExpiresAt(event.target.value)} />
+                    <input name="decision_expiry" type="datetime-local" value={expiresAt} onChange={(event) => setExpiresAt(event.target.value)} />
                     {requiresExceptionDetails ? (
                       <small className={expiryValid ? "field-success" : "field-warning"}>
                         {expiryValid ? "Expiry is in the future." : "Choose a future expiry."}
@@ -4623,15 +5721,16 @@ function FindingDrawer({
                 </div>
                 <label>
                   Reason {requiresExceptionDetails ? "(required)" : ""}
-                  <textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={3} placeholder="Why is this decision appropriate?" />
+                  <textarea name="decision_reason" value={reason} onChange={(event) => setReason(event.target.value)} rows={3} placeholder="Why is this decision appropriate?" />
                 </label>
                 <button
+                  type="button"
                   className="button"
                   onClick={() => void save()}
                   disabled={saving || (requiresExceptionDetails && (!reason.trim() || !expiryValid))}
                 >
                   <CheckCircle2 size={15} />
-                  {saving ? "Saving..." : "Save decision"}
+                  {saving ? "Saving…" : "Save decision"}
                 </button>
               </div>
             ) : (
@@ -4641,6 +5740,81 @@ function FindingDrawer({
         )}
       </aside>
     </div>
+  );
+}
+
+function searchableText(...parts: Array<string | number | null | undefined>): string {
+  return parts.filter((part) => part !== null && part !== undefined && part !== "").join(" ").toLowerCase();
+}
+
+function useTableFilter<T>(rows: T[], getSearchText: (row: T) => string) {
+  const [query, setQuery] = useState("");
+  const tokens = useMemo(() => query.trim().toLowerCase().split(/\s+/).filter(Boolean), [query]);
+  const filtered = useMemo(() => {
+    if (tokens.length === 0) return rows;
+    return rows.filter((row) => {
+      const haystack = getSearchText(row).toLowerCase();
+      return tokens.every((token) => haystack.includes(token));
+    });
+  }, [rows, getSearchText, tokens]);
+  const clearQuery = useCallback(() => setQuery(""), []);
+  return { query, setQuery, clearQuery, filtered };
+}
+
+function TableFilter({
+  label,
+  name,
+  query,
+  onQueryChange,
+  total,
+  filtered,
+  onClear,
+  children,
+}: {
+  label: string;
+  name: string;
+  query: string;
+  onQueryChange: (value: string) => void;
+  total: number;
+  filtered: number;
+  onClear: () => void;
+  children?: ReactNode;
+}) {
+  const dirty = query.trim() !== "" || filtered !== total;
+  return (
+    <div className="filter-bar table-filter-bar" role="search" aria-label={`${label} controls`}>
+      <div className="search-box table-filter-search">
+        <Search size={15} aria-hidden="true" />
+        <input
+          name={name}
+          value={query}
+          onChange={(event) => onQueryChange(event.target.value)}
+          placeholder={`${label}…`}
+          aria-label={label}
+          autoComplete="off"
+          spellCheck={false}
+        />
+        {query ? (
+          <button type="button" className="search-clear" aria-label="Clear search" onClick={() => onQueryChange("")}>
+            <X size={14} />
+          </button>
+        ) : null}
+      </div>
+      {children}
+      {dirty && filtered > 0 ? <button type="button" className="text-button" onClick={onClear}>Clear filters</button> : null}
+      <span className="count-pill" role="status" aria-live="polite">{filtered} of {total}</span>
+    </div>
+  );
+}
+
+function TableEmptyState({ onClear, body = "Clear the current filters to see all rows." }: { onClear: () => void; body?: string }) {
+  return (
+    <EmptyPanel
+      icon={Search}
+      title="No matching rows"
+      body={body}
+      action={<button type="button" className="button secondary" onClick={onClear}>Clear filters</button>}
+    />
   );
 }
 
@@ -4656,12 +5830,12 @@ function PanelHeading({ title, subtitle, action }: { title: string; subtitle?: s
   );
 }
 
-function MetricCard({ icon: Icon, label, value, tone }: { icon: LucideIcon; label: string; value: number; tone: string }) {
+function MetricCard({ icon: Icon, label, value, tone }: { icon: LucideIcon; label: string; value: number | string; tone: string }) {
   return (
     <div className={`metric tone-${tone}`}>
-      <span className="metric-icon"><Icon size={18} /></span>
+      <span className="metric-icon" aria-hidden="true"><Icon size={18} /></span>
       <span>{label}</span>
-      <strong>{value.toLocaleString()}</strong>
+      <strong>{typeof value === "number" ? value.toLocaleString() : value}</strong>
     </div>
   );
 }
@@ -4669,7 +5843,7 @@ function MetricCard({ icon: Icon, label, value, tone }: { icon: LucideIcon; labe
 function EmptyPanel({ icon: Icon, title, body, action }: { icon: LucideIcon; title: string; body: string; action?: ReactNode }) {
   return (
     <div className="empty-panel">
-      <span className="empty-icon"><Icon size={20} /></span>
+      <span className="empty-icon" aria-hidden="true"><Icon size={20} /></span>
       <div>
         <strong>{title}</strong>
         <p>{body}</p>
@@ -4725,10 +5899,21 @@ function duration(start?: string, end?: string): string {
   return `${(ms / 1000).toFixed(1)} s`;
 }
 
+const dateTimeFormatter = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
+function plural(count: number, singular: string, pluralForm = `${singular}s`): string {
+  return `${count.toLocaleString()} ${count === 1 ? singular : pluralForm}`;
+}
+
 function formatDate(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  return dateTimeFormatter.format(date);
 }
 
 function formatBytes(value: number): string {

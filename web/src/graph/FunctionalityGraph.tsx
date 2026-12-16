@@ -74,11 +74,18 @@ function matchesTokens(node: GraphNode, tokens: string[]): boolean {
   return tokens.every((token) => haystack.includes(token));
 }
 
+const timestampFormatter = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
 function formatTimestamp(value?: string): string {
   if (!value) return "";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  return timestampFormatter.format(date);
 }
 
 export default function FunctionalityGraph({
@@ -549,7 +556,7 @@ export default function FunctionalityGraph({
             </div>
           </div>
         ) : error ? (
-          <div className="fg-state-panel">
+          <div className="fg-state-panel" role="alert">
             <span className="fg-state-icon error"><AlertTriangle size={22} /></span>
             <h2>
               {!missingGraphError
@@ -589,7 +596,7 @@ export default function FunctionalityGraph({
                 </button>
               ) : null}
             </div>
-            {graphRequestMessage ? <p className="subtle fg-request-message">{graphRequestMessage}</p> : null}
+            {graphRequestMessage ? <p className="subtle fg-request-message" role="status" aria-live="polite">{graphRequestMessage}</p> : null}
           </div>
         ) : !snapshot ? (
           <div className="fg-state-panel">
@@ -739,6 +746,7 @@ export default function FunctionalityGraph({
                           type="button"
                           className={active ? "fg-legend-item active" : "fg-legend-item"}
                           title={`Filter to ${subsystem.id}`}
+                          aria-pressed={active}
                           onClick={() => setSubsystemFilter(active ? "all" : subsystem.id)}
                         >
                           <span className="fg-dot" style={{ background: color, boxShadow: `0 0 10px ${color}` }} />
