@@ -1,7 +1,12 @@
 # Implementation status
 
+**Release scope: public beta.** The working slice below is suitable for local
+evaluation and self-hosted pilots; this is not a production-readiness claim.
+The remaining release gates are listed under [Next](#next) and
+[Known limitations](#known-limitations).
+
 The full v1 is being built in dependency order. This page records the current
-working slice and the remaining gaps; it is not a production-readiness claim.
+working slice and the remaining gaps.
 
 ## Working now
 

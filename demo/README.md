@@ -11,10 +11,14 @@
 Run the walkthrough with:
 
 ```sh
-docker compose up --build
-curl -X POST http://localhost:8080/api/v1/dev/demo-scan
+make scanner-images
+docker compose up -d --build
+# On a fresh stack, click Run demo scan in the console, or use a bootstrap token:
+curl -fsS -X POST http://localhost:8080/api/v1/dev/demo-scan \
+  -H "Authorization: Bearer $PURPLEPANTHER_BOOTSTRAP_TOKEN"
 ```
 
 Then open <http://localhost:8080> and inspect Findings, AI SAST, Secrets, and
 Supply Chain. The demo AI finding is clearly marked as a mock; configure a model
-for a real AI evaluation.
+for a real AI evaluation. See [docs/setup.md](../docs/setup.md) for complete
+environment configuration.

@@ -1,7 +1,8 @@
 # Local walkthrough
 
 This walks through the deterministic and AI-assisted paths without a GitHub App
-or model credentials.
+or model credentials. For installation, secrets, and production deployment, see
+the [setup guide](./setup.md).
 
 ## Start
 
@@ -16,10 +17,13 @@ publishes a port; scanner containers run no-network with read-only workspaces.
 
 ## Seed the demo
 
-Click **Run demo scan**, or:
+On a fresh stack, click **Run demo scan** in the console. Alternatively, with
+`PURPLEPANTHER_DEV_MODE=true` and a bootstrap or scoped maintainer/admin API
+token:
 
 ```sh
-curl -X POST http://localhost:8080/api/v1/dev/demo-scan
+curl -fsS -X POST http://localhost:8080/api/v1/dev/demo-scan \
+  -H "Authorization: Bearer $PURPLEPANTHER_BOOTSTRAP_TOKEN"
 ```
 
 The worker uploads `demo/repo` to `scanner-runner`, which runs Betterleaks and
@@ -90,20 +94,18 @@ CycloneDX or SPDX document.
 
 ## Authorization
 
-Compose creates a bootstrap administrator and opens the login screen:
-
-Demo accounts:
+Compose creates the bootstrap administrator from `.env`:
 
 | Username | Password | Role |
 | --- | --- | --- |
-| `admin` | `purplepanther` | Admin |
-| `maintainer` | `maintainer-password` | Maintainer |
-| `viewer` | `viewer-password` | Viewer |
+| `PURPLEPANTHER_BOOTSTRAP_ADMIN_USERNAME` (default `admin`) | `PURPLEPANTHER_BOOTSTRAP_ADMIN_PASSWORD` | Admin |
 
-Change these passwords before exposing the deployment. An administrator can use
-**Administration → Users** to add viewers, maintainers, and other admins, reset
-passwords, and remove users. API tokens remain available for machine access in
-**Administration → API tokens**. See [authorization.md](./authorization.md).
+`.env.example` uses local demo values (`admin` / `purplepanther`); change them
+before exposing the deployment. Fresh installs create only this administrator.
+An administrator can use **Administration → Users** to add viewers,
+maintainers, and other admins, reset passwords, and remove users. API tokens
+remain available for machine access in **Administration → API tokens**. See
+[authorization.md](./authorization.md).
 
 ## Enforcement
 

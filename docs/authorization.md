@@ -21,13 +21,13 @@ Docker Compose creates a local administrator on first start:
 
 ```sh
 PURPLEPANTHER_BOOTSTRAP_ADMIN_USERNAME=admin
-PURPLEPANTHER_BOOTSTRAP_ADMIN_PASSWORD=purplepanther
+PURPLEPANTHER_BOOTSTRAP_ADMIN_PASSWORD=<strong-password>
 PURPLEPANTHER_BOOTSTRAP_ADMIN_NAME=Administrator
 ```
 
-Change the password before exposing the deployment. The bootstrap only creates
-the account or ensures its admin membership; it does not overwrite an existing
-password.
+`.env.example` uses `purplepanther` only as a local demo default. Change the
+password before exposing the deployment. The bootstrap only creates the account
+or ensures its admin membership; it does not overwrite an existing password.
 
 ## Browser sign-in
 
@@ -40,10 +40,14 @@ Content-Type: application/json
 {"username":"admin","password":"..."}
 ```
 
-The response contains a session token (`ps_...`). The console stores it in
-`sessionStorage` and sends it as a bearer token. The server stores only the
-SHA-256 hash in `user_sessions`, with a 12-hour expiry. `POST
-/api/v1/auth/logout` revokes the current session.
+On success the server sets an HttpOnly `pp_session` cookie and a readable
+double-submit `pp_csrf` cookie (both `SameSite=Lax`; `Secure` when the public
+URL is HTTPS or the request is HTTPS), with a 12-hour session expiry. The
+console sends the CSRF token in `X-CSRF-Token` on mutating requests. The server
+stores only the session token's SHA-256 hash in `user_sessions`.
+`POST /api/v1/auth/logout` revokes the current session and clears both cookies.
+Legacy bearer-session handling remains readable for existing automation, but
+new API clients should use scoped API tokens (`pp_...`).
 
 A signed-in administrator can open **Administration → Users** to:
 
@@ -147,10 +151,9 @@ behind ngrok using the client IP that ngrok appends to `X-Forwarded-For`.
 
 ## Still to build
 
-- OIDC authorization-code sign-in, group-to-role mapping, and session cookies
-- CSRF protection for cookie-based sessions
-- Account lockout and adaptive login throttling (basic per-IP rate limiting is
-  implemented)
+- OIDC authorization-code sign-in and group-to-role mapping
+- Account lockout and more advanced adaptive login throttling (basic login
+  rate limiting is implemented)
 - Per-repository grants for browser users
 - User invitation email flow
-- Audit filters and scheduled audit export
+- Scheduled audit export

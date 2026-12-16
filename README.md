@@ -5,6 +5,15 @@ platform. It combines AI-based static application security testing (SAST), AI
 code review, software composition analysis (SCA), secrets detection, SBOM
 generation, and license policy in one review and findings workflow.
 
+**New installation? Start with the [comprehensive setup guide](./docs/setup.md).**
+It covers local Compose, production Compose, secrets, runners, GitHub App and AI
+configuration, backups, upgrades, and troubleshooting.
+
+> **Project status: public beta — not production-ready.**
+> PurplePanther is ready for local evaluation, demos, and self-hosted pilots.
+> Review [Status](#status) and [docs/status.md](./docs/status.md) for known
+> limitations and remaining production release gates.
+
 ## v1 architecture
 
 - **Deterministic analysis:** Betterleaks for secrets, multi-ecosystem
@@ -33,9 +42,11 @@ generation, and license policy in one review and findings workflow.
   findings/remediation/operations views, functionality and vulnerability graph,
   notifications, retention jobs, and a React console served by the API.
 
-The authoritative product plan is [plan.md](./plan.md). Architecture and trust
-boundaries are in [docs/architecture.md](./docs/architecture.md), architecture
-diagrams and process flows are in
+The authoritative product plan is [plan.md](./plan.md). The end-to-end
+installation guide is [docs/setup.md](./docs/setup.md); production operations are
+in [docs/production-runbook.md](./docs/production-runbook.md). Architecture and
+trust boundaries are in [docs/architecture.md](./docs/architecture.md),
+architecture diagrams and process flows are in
 [docs/architecture-diagrams.md](./docs/architecture-diagrams.md), the AI SAST
 harness is documented in [docs/ai-sast.md](./docs/ai-sast.md), GitHub App
 setup is in [docs/github-app.md](./docs/github-app.md), scanner container
@@ -82,16 +93,24 @@ Requirements: Go 1.27, Node 24, Docker with Compose v2, and PostgreSQL 17
 
 ```sh
 cp .env.example .env
-# Set PURPLEPANTHER_ENCRYPTION_KEY to the output of: openssl rand -base64 32
-# Set PURPLEPANTHER_RUNNER_TOKEN to a shared random token for Compose.
-make up
+# Configure the required secrets in .env; see docs/setup.md for the full list.
+# At minimum set:
+#   PURPLEPANTHER_BOOTSTRAP_ADMIN_PASSWORD (min 10 characters)
+#   PURPLEPANTHER_RUNNER_TOKEN=$(openssl rand -hex 32)
+#   PURPLEPANTHER_ENCRYPTION_KEY=$(openssl rand -base64 32)
+#   PURPLEPANTHER_SECRET_HMAC_KEY=$(openssl rand -base64 32)
+# Optional auto-scan via API:
+#   PURPLEPANTHER_BOOTSTRAP_TOKEN=$(openssl rand -hex 32)
+make scanner-images
+docker compose up -d --build
 ```
 
-`make up` builds the local `scanner-betterleaks`, `scanner-syft`, and
-`scanner-osv` images before `docker compose up --build`. Compose runs separate verification
-(`runner`) and scanner (`scanner-runner`) services and the worker defaults to
-runner modes. For backend-only local development, build the `worker-dev` image
-or use the local binaries with `PURPLEPANTHER_SECRETS_MODE=local` and
+`make scanner-images` builds the local `scanner-betterleaks`, `scanner-syft`,
+and `scanner-osv` images before Compose starts. Compose runs separate
+verification (`runner`) and scanner (`scanner-runner`) services and the worker
+defaults to runner modes. Use `make up` instead if you prefer foreground logs.
+For backend-only local development, build the `worker-dev` image or use the local
+binaries with `PURPLEPANTHER_SECRETS_MODE=local` and
 `PURPLEPANTHER_SYFT_MODE=local`.
 
 The console is served at <http://localhost:8080>. Only the reverse proxy is
@@ -145,21 +164,26 @@ The repository ships a synthetic demo fixture with a SQL injection, a secret
 canary, vulnerable dependencies, an AGPL package, and multiple ecosystems.
 
 ```sh
-make up
-curl -X POST http://localhost:8080/api/v1/dev/demo-scan
+make scanner-images
+docker compose up -d --build
+# On a fresh stack, use Run demo scan in the console, or authenticate with a
+# bootstrap or scoped API token:
+curl -fsS -X POST http://localhost:8080/api/v1/dev/demo-scan \
+  -H "Authorization: Bearer $PURPLEPANTHER_BOOTSTRAP_TOKEN"
 ```
 
-Open <http://localhost:8080> and sign in with one of the demo accounts:
+Sign in with the bootstrap administrator configured in `.env`:
 
 | Username | Password | Role |
 | --- | --- | --- |
-| `admin` | `purplepanther` | Admin |
-| `maintainer` | `maintainer-password` | Maintainer |
-| `viewer` | `viewer-password` | Viewer |
+| `PURPLEPANTHER_BOOTSTRAP_ADMIN_USERNAME` (default `admin`) | `PURPLEPANTHER_BOOTSTRAP_ADMIN_PASSWORD` | Admin |
 
-Change these passwords before exposing the deployment. The demo AI finding is
-clearly marked as a mock; configure a model for a real evaluation. See
-[demo/README.md](./demo/README.md).
+`.env.example` uses `admin` / `purplepanther` as local demo values — change
+them before exposing the deployment. Fresh installs create only this
+administrator; add maintainer/viewer users from **Administration → Users**.
+The demo AI finding is clearly marked as a mock; configure a model for a real
+evaluation. See [demo/README.md](./demo/README.md) and
+[docs/setup.md](./docs/setup.md).
 
 ## Testing and CI
 
