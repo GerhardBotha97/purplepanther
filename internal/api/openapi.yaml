@@ -4,8 +4,11 @@ info:
   version: 0.1.0
   description: |
     Versioned HTTP API for the PurplePanther self-hosted application security
-    platform. Browser users authenticate with a session token; automation uses
-    scoped API tokens. Both use the `Authorization: Bearer` header.
+    platform. Browser users authenticate with the `pp_session` HttpOnly session
+    cookie and echo the `pp_csrf` cookie in `X-CSRF-Token` for mutating requests;
+    automation uses scoped `Authorization: Bearer` API tokens. The legacy
+    `Authorization: Bearer` browser session token flow remains accepted for
+    existing automation.
 servers:
   - url: http://localhost:8080
 security:
@@ -217,6 +220,15 @@ paths:
       security: []
       responses:
         '200': { description: Version metadata }
+  /api/v1/openapi.yaml:
+    get:
+      security: []
+      responses:
+        '200':
+          description: This OpenAPI document
+          content:
+            application/yaml:
+              schema: { type: string }
   /api/v1/auth/login:
     post:
       tags: [auth]
@@ -433,6 +445,32 @@ paths:
         '400': { description: Validation error }
         '403': { description: Admin role required for organization guidance }
         '404': { description: Repository not found or out of scope }
+  /api/v1/settings:
+    get:
+      tags: [operations]
+      description: Effective authentication, GitHub, PR blocking, AI provider, check-name, and notification configuration for the console.
+      responses:
+        '200':
+          description: Effective workspace settings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  auth_mode: { type: string }
+                  role: { type: string, enum: [admin, maintainer, viewer] }
+                  oidc_configured: { type: boolean }
+                  github_configured: { type: boolean }
+                  enforcement: { type: boolean }
+                  block_severity: { type: string, enum: [off, critical, high, medium, low] }
+                  block_ai_sast: { type: boolean }
+                  ai_configured: { type: boolean }
+                  ai_source: { type: string, enum: [none, environment, organization] }
+                  ai_model: { type: string }
+                  ai_provider: { type: string }
+                  notifications_configured: { type: boolean }
+                  check_name: { type: string }
+                  ai_check_name: { type: string }
   /api/v1/settings/pr-blocking:
     put:
       tags: [operations]
@@ -565,8 +603,18 @@ paths:
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
         - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                mode: { type: string, enum: [in_depth] }
+                history_depth: { type: integer, minimum: 0, maximum: 5000, description: Overrides PURPLEPANTHER_HISTORY_SCAN_DEPTH for this scan; 0 uses the server configuration. }
       responses:
         '202': { description: Scan queued or already queued }
+        '400': { description: Invalid scan request }
         '409': { description: Repository is archived }
         '503': { description: GitHub App is not configured }
   /api/v1/repositories/{id}/profile:
@@ -990,9 +1038,33 @@ paths:
         '200': { description: Retention statistics }
   /api/v1/webhooks/github:
     post:
-      tags: [operations]
       security: []
-      description: Signed GitHub App webhook. Requires X-Hub-Signature-256.
+      tags: [operations]
+      description: GitHub webhook endpoint. Requires a valid X-Hub-Signature-256 HMAC signature and X-GitHub-Delivery headers. Enabled when PURPLEPANTHER_GITHUB_WEBHOOK_SECRET is configured.
+      parameters:
+        - { name: X-Hub-Signature-256, in: header, required: true, schema: { type: string } }
+        - { name: X-GitHub-Delivery, in: header, required: true, schema: { type: string } }
+        - { name: X-GitHub-Event, in: header, required: true, schema: { type: string } }
       responses:
-        '202': { description: Accepted or duplicate }
+        '202': { description: Delivery accepted or ignored }
+        '400': { description: Invalid payload or headers }
         '401': { description: Invalid signature }
+        '503': { description: GitHub App is not configured }
+  /api/v1/dev/jobs/noop:
+    post:
+      tags: [operations]
+      description: Development-mode only. Queues a no-op job to exercise the durable worker queue.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202': { description: No-op job queued }
+        '404': { description: Development mode is disabled }
+  /api/v1/dev/demo-scan:
+    post:
+      tags: [operations]
+      description: Development-mode only. Queues a demo repository scan using the bundled fixture.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202': { description: Demo scan queued }
+        '404': { description: Development mode is disabled }
