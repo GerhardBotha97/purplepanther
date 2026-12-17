@@ -118,8 +118,9 @@ PURPLEPANTHER_ENCRYPTION_KEY=<base64-32-byte-key>
 PURPLEPANTHER_SECRET_HMAC_KEY=<base64-key>
 
 # Optional: enables CLI/API automation with an admin bootstrap API token.
-# Generate with: openssl rand -hex 32
-PURPLEPANTHER_BOOTSTRAP_TOKEN=<hex-token>
+# The token must start with pp_; generate one with:
+#   echo "pp_$(openssl rand -hex 32)"
+PURPLEPANTHER_BOOTSTRAP_TOKEN=pp_<hex-token>
 ```
 
 Notes:
@@ -138,15 +139,23 @@ Notes:
 
 ### 3.2 Build scanner images and start the stack
 
-The `scanner-runner` expects local scanner images built by the Makefile:
+The `scanner-runner` expects local scanner images built by the Makefile. The
+verification `runner` also checks that its default toolchain images are present
+before reporting ready:
 
 ```sh
 make scanner-images
+docker pull python:3-alpine
+docker pull node:24-bookworm-slim
+docker pull golang:1.27-alpine
+docker pull rust:1-alpine
 docker compose up -d --build
 ```
 
-Alternatively, `make up` builds scanner images and starts the stack in the
-foreground.
+Use digest-pinned toolchain image references in production instead of these
+local defaults. Alternatively, `make up` builds scanner images and starts the
+stack in the foreground (pre-pull the four verification images first if you
+need the runner to pass `/readyz`).
 
 Check container health:
 
@@ -848,7 +857,7 @@ Remove `PURPLEPANTHER_OLD_ENCRYPTION_KEY` after successful rotation.
 | Console returns 403 through a tunnel/proxy | Client IP not allowlisted | Set `PURPLEPANTHER_ALLOWED_IP` to the final `X-Forwarded-For` address, or verify the proxy/tunnel passes the client IP correctly |
 | Console returns 502/503 | Server still starting or migrations/database unavailable | `docker compose logs migrate server postgres`; check `PURPLEPANTHER_DATABASE_URL` and Postgres health |
 | Scanner jobs fail with missing image | Local scanner images not built or wrong digest/tag | Local: `make scanner-images`; production: verify `PURPLEPANTHER_RUNNER_IMAGE_*` digest refs and pre-pull on runner hosts |
-| Runner `/readyz` is not ready | Docker socket unavailable, required images missing, or OSV DB volume missing | Check runner logs, Docker daemon/socket mount, image pins, and `PURPLEPANTHER_RUNNER_OSV_DB_VOLUME` when OSV is enabled |
+| Runner `/readyz` is not ready | Docker socket unavailable, required images missing, or OSV DB volume missing | Check runner logs, Docker daemon/socket mount, image pins, and `PURPLEPANTHER_RUNNER_OSV_DB_VOLUME` when OSV is enabled. For local defaults, pull the verification toolchain images (`python:3-alpine`, `node:24-bookworm-slim`, `golang:1.27-alpine`, `rust:1-alpine`) |
 | Login fails after setting bootstrap password | Account already exists; bootstrap does not overwrite existing passwords | Use the existing password or reset it as an admin; `docker compose logs server` shows startup errors |
 | Model API key error or “cannot be decrypted” | Encryption key changed/missing or containers have different keys | Set the same `PURPLEPANTHER_ENCRYPTION_KEY`/file for server and worker; restore the original key or run `rotate-keys` |
 | AI provider unreachable from worker | `localhost` used inside container or runtime bound to loopback | Use `host.docker.internal` and bind the model runtime to `0.0.0.0`; add `host-gateway` on Linux |
@@ -857,7 +866,7 @@ Remove `PURPLEPANTHER_OLD_ENCRYPTION_KEY` after successful rotation.
 | Database password changed but stack cannot connect | Existing `pgdata` volume kept old credentials | Update the password in PostgreSQL or restore/reinitialize the volume; restore backups if needed |
 | `docker compose -f compose.yaml -f compose.prod.yaml config` fails | Missing required digest-pinned image refs or tokens | Set all `PURPLEPANTHER_RUNNER_IMAGE_*` digest refs and runner token variables from Section 10.2 |
 | OSV-Scanner shows incomplete coverage | Offline OSV DB not synced or volume not mounted | Enable network sync, inspect **Scans & jobs → Advisory sync**, check `PURPLEPANTHER_OSV_DB_ECOSYSTEMS`, and verify the `osvdb` volume/readiness |
-| Demo scan returns 401/403 | Missing token or caller lacks maintainer/admin role | Use `PURPLEPANTHER_BOOTSTRAP_TOKEN` (requires `PURPLEPANTHER_DEV_MODE=true`) or an admin/maintainer API token, or click **Run demo scan** in the console |
+| Demo scan returns 401/403 | Missing/invalid `pp_` token or caller lacks maintainer/admin role | Use `PURPLEPANTHER_BOOTSTRAP_TOKEN` starting with `pp_` (requires `PURPLEPANTHER_DEV_MODE=true`) or an admin/maintainer API token, or click **Run demo scan** in the console |
 | Browser session cookie missing/insecure | `PURPLEPANTHER_PUBLIC_URL` not set to HTTPS URL | Set the HTTPS public URL and recreate `server`; use HTTPS externally |
 
 More operational diagnostics:

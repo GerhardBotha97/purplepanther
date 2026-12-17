@@ -71,10 +71,12 @@ with an admin bootstrap token, or create one from **Administration → API
 tokens**:
 
 ```sh
-PURPLEPANTHER_BOOTSTRAP_TOKEN=replace-with-a-long-random-value
+PURPLEPANTHER_BOOTSTRAP_TOKEN=pp_<long-random-value>
 ```
 
-Then create a scoped token:
+The bootstrap token must start with `pp_` (for example
+`pp_$(openssl rand -hex 32)`) because bearer authentication uses that prefix to
+distinguish API tokens from browser session tokens. Then create a scoped token:
 
 ```sh
 curl -sS -X POST http://localhost:8080/api/v1/tokens \

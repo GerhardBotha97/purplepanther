@@ -99,19 +99,24 @@ cp .env.example .env
 #   PURPLEPANTHER_RUNNER_TOKEN=$(openssl rand -hex 32)
 #   PURPLEPANTHER_ENCRYPTION_KEY=$(openssl rand -base64 32)
 #   PURPLEPANTHER_SECRET_HMAC_KEY=$(openssl rand -base64 32)
-# Optional auto-scan via API:
-#   PURPLEPANTHER_BOOTSTRAP_TOKEN=$(openssl rand -hex 32)
+# Optional auto-scan via API (token must start with pp_):
+#   PURPLEPANTHER_BOOTSTRAP_TOKEN=pp_$(openssl rand -hex 32)
 make scanner-images
+docker pull python:3-alpine
+docker pull node:24-bookworm-slim
+docker pull golang:1.27-alpine
+docker pull rust:1-alpine
 docker compose up -d --build
 ```
 
 `make scanner-images` builds the local `scanner-betterleaks`, `scanner-syft`,
-and `scanner-osv` images before Compose starts. Compose runs separate
-verification (`runner`) and scanner (`scanner-runner`) services and the worker
-defaults to runner modes. Use `make up` instead if you prefer foreground logs.
-For backend-only local development, build the `worker-dev` image or use the local
-binaries with `PURPLEPANTHER_SECRETS_MODE=local` and
-`PURPLEPANTHER_SYFT_MODE=local`.
+and `scanner-osv` images before Compose starts. The four `docker pull` commands
+pre-pull the default verification toolchain images so `runner /readyz` passes.
+Compose runs separate verification (`runner`) and scanner (`scanner-runner`)
+services and the worker defaults to runner modes. Use `make up` instead if you
+prefer foreground logs. For backend-only local development, build the
+`worker-dev` image or use the local binaries with
+`PURPLEPANTHER_SECRETS_MODE=local` and `PURPLEPANTHER_SYFT_MODE=local`.
 
 The console is served at <http://localhost:8080>. Only the reverse proxy is
 published; PostgreSQL, the worker, and runners stay on the internal network.
@@ -165,9 +170,12 @@ canary, vulnerable dependencies, an AGPL package, and multiple ecosystems.
 
 ```sh
 make scanner-images
+docker pull python:3-alpine
+docker pull node:24-bookworm-slim
+docker pull golang:1.27-alpine
+docker pull rust:1-alpine
 docker compose up -d --build
-# On a fresh stack, use Run demo scan in the console, or authenticate with a
-# bootstrap or scoped API token:
+# On a fresh stack, click Run demo scan in the console, or use a pp_ bootstrap token:
 curl -fsS -X POST http://localhost:8080/api/v1/dev/demo-scan \
   -H "Authorization: Bearer $PURPLEPANTHER_BOOTSTRAP_TOKEN"
 ```
